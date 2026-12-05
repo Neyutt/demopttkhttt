@@ -159,14 +159,26 @@ test('Gửi duyệt: kiểm tra số lượng tối thiểu, tính VAT và phí 
   assert.equal(po.total, po.subtotal + po.vat + 50000);
 });
 
-test('Duyệt PO giữ nguyên tổng tiền của PO cũ không có VAT và ghi thời điểm duyệt', () => {
+test('Duyệt PO giữ nguyên tổng tiền đã tính (PO mẫu có VAT 10%) và ghi thời điểm duyệt', () => {
   const data = freshStore();
   const order = data.purchaseOrders.find(row => row.id === 'PO-001');
   const before = order.total;
+  assert.equal(order.vatPercent, 10);
   actions['po.approve'].work(data, { id: 'PO-001', decision: 'approved' }, manager);
   assert.equal(order.status, 'approved');
   assert.equal(order.total, before);
   assert.ok(order.approvedAt);
+});
+
+test('PO cũ chưa ghi VAT: khi duyệt áp VAT mặc định 10%, tổng tiền được tính lại đúng', () => {
+  const data = freshStore();
+  const order = data.purchaseOrders.find(row => row.id === 'PO-001');
+  delete order.vatPercent;
+  order.total = 312000;
+  actions['po.approve'].work(data, { id: 'PO-001', decision: 'approved' }, manager);
+  assert.equal(order.vatPercent, 10);
+  assert.equal(order.vat, 31200);
+  assert.equal(order.total, 343200);
 });
 
 test('Người lập không được tự duyệt PO', () => {
@@ -400,10 +412,109 @@ test('UNC: chỉ chọn phiếu nhập đã đến hạn, không trùng lệnh c
   assert.equal(payment.status, 'pending');
   assert.ok(data.notifications.some(item => item.role === 'manager' && item.ref === payment.id), 'Quản lý được thông báo lệnh chi chờ duyệt');
   assert.throws(() => actions['finance.create'].work(data, { supplier: 'NCC_COCA', lines: [{ receipt: 'PN-T2', value: 100000 }] }, accountant),
-    /đã có lệnh chi chờ duyệt/);
+    /không thể chọn trùng: phiếu nhập PN-T2 đang ở lệnh chi UNC-/);
 
   actions['finance.approve'].work(data, { id: payment.id, decision: 'approved' }, manager);
   const receipt = data.receipts.find(row => row.id === 'PN-T2');
   assert.equal(receipt.paid, 200000, 'Thanh toán một phần: phần dư nợ còn lại được theo dõi');
   assert.ok(data.notifications.some(item => item.role === 'accountant' && item.ref === payment.id && item.text.includes('đã duyệt')));
+});
+
+const warehouse = { id: 'nvkho01', role: 'warehouse' };
+const storagePlace = data => data.positions.find(row => row.area === 'storage' && row.status === 'active' && (!row.product || row.product === 'SP004'));
+const dalatReceipt = (place, doc, cost) => ({ supplier: 'NCC_DALAT', doc, due: store.day(10), lines: [{
+  product: 'SP004', location: place.id, batch: 'LOT-' + doc, expiry: store.day(60), manufactured: store.day(-5), quantity: 1, declared: 1, cost }] });
+
+test('Nhập kho: phiếu làm công nợ NCC vượt hạn mức bị chặn; trong hạn mức thì ghi nhận và cộng công nợ', () => {
+  const blocked = quiet(freshStore());
+  const dalat = blocked.suppliers.find(row => row.id === 'NCC_DALAT');
+  dalat.limit = dalat.debt + 500000;
+  assert.throws(() => actions['receipts.create'].work(blocked, dalatReceipt(storagePlace(blocked), 'GH-T-VUOT', 1000000), warehouse),
+    /vượt hạn mức/, 'Ràng buộc CSDL: công nợ hiện tại không được vượt hạn mức');
+
+  const data = quiet(freshStore());
+  const supplier = data.suppliers.find(row => row.id === 'NCC_DALAT');
+  supplier.limit = supplier.debt + 2000000;
+  const debtBefore = supplier.debt;
+  const receipt = actions['receipts.create'].work(data, dalatReceipt(storagePlace(data), 'GH-T-OK', 1000000), warehouse);
+  assert.equal(receipt.total, 1000000);
+  assert.equal(supplier.debt, debtBefore + 1000000);
+});
+
+test('Sự cố hàng không đạt từ nhà cung cấp: lập biên bản và thông báo cho nhân viên mua hàng để liên hệ NCC', () => {
+  const data = quiet(freshStore());
+  const record = actions['receipts.incident'].work(data, { supplier: 'NCC_DALAT', product: 'SP004', batch: 'LOT-HONG-1', quantity: 2,
+    reason: 'Dập nát, ôi thối', contact: 'Anh Hùng 0901', doc: 'GH-T-HONG' }, warehouse);
+  assert.equal(record.status, 'rejected');
+  assert.equal(record.total, 0, 'Hàng không đạt không ghi nhận công nợ');
+  assert.ok(data.notifications.some(item => item.role === 'buyer' && item.ref === record.id && item.text.includes('Hàng không đạt') && item.text.includes('LOT-HONG-1')));
+});
+
+test('Dữ liệu mẫu nhất quán: công nợ NCC khớp phiếu nhập chưa thanh toán, không vượt hạn mức; tiền PO khớp dòng hàng và VAT', () => {
+  const data = freshStore();
+  for (const supplier of data.suppliers) {
+    const unpaid = store.sum(data.receipts.filter(row => row.supplier === supplier.id), row => row.total - row.paid);
+    assert.equal(supplier.debt, unpaid, supplier.id + ': công nợ phải bằng phiếu nhập chưa thanh toán');
+    assert.ok(supplier.debt <= supplier.limit, supplier.id + ': công nợ không được vượt hạn mức');
+  }
+  for (const order of data.purchaseOrders) {
+    const subtotal = Math.round(store.sum(order.lines, line => line.quantity * line.cost));
+    assert.equal(order.subtotal, subtotal, order.id + ': tiền hàng phải khớp dòng hàng');
+    assert.equal(order.vat, Math.round(subtotal * order.vatPercent / 100), order.id + ': VAT phải khớp thuế suất');
+    assert.equal(order.total, subtotal + order.vat + order.shipping, order.id + ': tổng thanh toán phải khớp');
+  }
+});
+
+test('Luồng đầu-cuối QT-10 → QT-06 → QT-11: đề xuất, duyệt PO, nhập theo PO, UNC và công nợ khớp từng bước', () => {
+  const data = quiet(freshStore());
+  const vinamilk = data.suppliers.find(row => row.id === 'NCC_VNM');
+  const debt0 = vinamilk.debt;
+
+  // QT-10: nhân viên mua hàng lập đề xuất, gửi duyệt; quản lý duyệt.
+  const manual = actions['proposals.manual'].work(data, { reason: 'Bổ sung kệ', lines: [{ product: 'SP001', quantity: 12 }] }, buyer);
+  const proposal = manual.created[0].proposal;
+  actions['proposals.submit'].work(data, { id: proposal, quantities: [12] }, buyer);
+  const order = data.purchaseOrders.find(row => row.proposal === proposal);
+  assert.equal(order.status, 'pending');
+  assert.equal(order.total, 336600, '12 × 25.500 + VAT 10%');
+  assert.equal(vinamilk.debt, debt0, 'Chưa nhập hàng thì công nợ chưa đổi');
+  assert.throws(() => actions['po.approve'].work(data, { id: order.id, decision: 'approved' }, buyer), /Người lập không được tự duyệt/);
+  actions['po.approve'].work(data, { id: order.id, decision: 'approved' }, manager);
+  assert.equal(order.status, 'approved');
+  assert.ok(order.poNo, 'Duyệt xong mới cấp số PO chính thức');
+  assert.equal(views.proposals(data, buyer).predictions.find(row => row.product === 'SP001').incoming, 12, 'PO đã duyệt tính vào hàng đang về');
+  actions['po.send'].work(data, { id: order.id, reference: 'Email' }, buyer);
+
+  // QT-06: nhân viên kho nhập theo PO; công nợ tăng đúng bằng tiền hàng nhập; PO chuyển Hoàn tất.
+  const place = data.positions.find(row => row.area === 'storage' && row.status === 'active' && (!row.product || row.product === 'SP001'));
+  const receipt = actions['receipts.create'].work(data, { supplier: 'NCC_VNM', po: order.id, doc: 'GH-FLOW-1', due: store.day(0), lines: [{
+    product: 'SP001', location: place.id, batch: 'LOT-FLOW-1', expiry: store.day(120), manufactured: store.day(-3), quantity: 12, declared: 12, cost: 25500 }] }, warehouse);
+  assert.equal(receipt.total, 306000);
+  assert.equal(order.status, 'done');
+  assert.equal(order.lines[0].received, 12);
+  assert.equal(vinamilk.debt, debt0 + 306000);
+  assert.throws(() => actions['receipts.create'].work(data, { supplier: 'NCC_VNM', po: order.id, doc: 'GH-FLOW-2', due: store.day(0), lines: [{
+    product: 'SP001', location: place.id, batch: 'LOT-FLOW-2', expiry: store.day(120), manufactured: store.day(-3), quantity: 1, declared: 1, cost: 25500 }] }, warehouse),
+  /trạng thái "Hoàn tất"/, 'PO đã nhập đủ thì không nhập thêm');
+
+  // QT-11: kế toán lập UNC cho phiếu đã đến hạn; quản lý duyệt; công nợ giảm đúng số tiền chi.
+  const payment = actions['finance.create'].work(data, { supplier: 'NCC_VNM', lines: [{ receipt: receipt.id, value: 306000 }], note: 'Thanh toán GH-FLOW-1' }, accountant);
+  assert.equal(payment.status, 'pending');
+  assert.equal(vinamilk.debt, debt0 + 306000, 'Lệnh chi chờ duyệt chưa ghi giảm công nợ');
+  assert.throws(() => actions['finance.approve'].work(data, { id: payment.id, decision: 'approved' }, accountant), /Người lập không được tự duyệt/);
+  actions['finance.approve'].work(data, { id: payment.id, decision: 'approved' }, manager);
+  assert.equal(payment.status, 'approved');
+  assert.equal(receipt.paid, 306000);
+  assert.equal(vinamilk.debt, debt0, 'Duyệt UNC xong thì công nợ về đúng số ban đầu');
+});
+
+test('Tính đề xuất theo NCC + nhóm hàng: chỉ nhận nhóm hàng NCC đã khai báo; view cung cấp nhóm hàng để lọc', () => {
+  const data = quiet(freshStore());
+  const proposals = views.proposals(data, buyer);
+  const vinamilk = proposals.suppliers.find(row => row.id === 'NCC_VNM');
+  assert.deepEqual(vinamilk.categories.slice().sort(), ['DM_BK', 'DM_SUATT'].sort(), 'Vinamilk chỉ có các nhóm đã khai báo');
+  assert.throws(() => actions['proposals.generate'].work(data, { supplier: 'NCC_VNM', category: 'DM_NGK_GAS' }, buyer),
+    /không cung cấp nhóm hàng đã chọn/, 'Cặp NCC – nhóm hàng không khớp phải bị chặn');
+  const ok = actions['proposals.generate'].work(data, { supplier: 'NCC_VNM', category: 'DM_SUATT' }, buyer);
+  assert.equal(ok.count >= 0, true, 'Cặp hợp lệ chạy bình thường');
 });

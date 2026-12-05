@@ -30,36 +30,53 @@ screens.suppliers = {
 
 screens.proposals = {
   render(data, view) {
-    const critical = data.predictions.filter(row => row.stock + row.incoming <= row.rop);
+    const critical = data.predictions.filter(row => row.belowRop);
     return standardHead(view) + metrics(
       metric('SKU chạm ngưỡng', vn(critical.length), 'Tồn khả dụng và lượng đang về', 'alert', 'amber'),
       metric('SKU được theo dõi', vn(data.predictions.length), 'Có nhà cung cấp hoạt động', 'boxes'),
       metric('Đề xuất cần rà soát', vn(data.rows.filter(row => row.status === 'draft').length), 'Bản nháp chưa trình duyệt', 'file', 'blue')
     ) +
       gridTable(view, data.rows, (row, i) =>
-        [code(row.id), nameCell(lookup(data.suppliers, row.supplier)), dateCell(row.date), moneyCell(row.total), pill(row.status),
-          rowButton('Chi tiết', 'detail', i) + (row.status === 'draft' ? canBtn('proposals.write', 'Rà soát & trình', 'submit', i) : '')]) +
+        [code(row.id), nameCell(lookup(data.suppliers, row.supplier), row.status === 'draft' && row.returnNote ? 'Bị trả lại: ' + row.returnNote : ''), dateCell(row.date), moneyCell(row.total), pill(row.status),
+          rowLinks(rowButton('Chi tiết', 'detail', i),
+            row.status === 'draft' && canBtn('proposals.write', 'Rà soát & trình', 'submit', i),
+            row.status === 'draft' && canBtn('proposals.write', 'Hủy phiếu', 'cancel', i),
+            row.status === 'pending' && canBtn('proposals.write', 'Rút lại', 'withdraw', i))],
+        { filter: ['draft', 'pending', 'approved', 'rejected', 'cancelled'], search: row => [row.id, lookup(data.suppliers, row.supplier)].join(' ') }) +
       (data.missing?.length ? block('Thiếu dữ liệu', 'Các SKU chưa được tính ROP. Cập nhật hồ sơ nhà cung cấp hoặc sản phẩm.', table(
         ['SKU', 'Lý do'], data.missing.map(row => [nameCell(lookup(data.products, row.product), row.product), esc(row.reason)]))) : '') +
-      block('Bảng tính điểm đặt lại', 'ROP = Lead time × Run-rate + Tồn an toàn · Tồn mục tiêu = ROP + chu kỳ đặt × Run-rate', table(
-        ['SKU', 'Tồn khả dụng', 'Đang về', 'Run-rate/ngày', 'Lead time', 'Tồn an toàn', 'ROP', 'Tồn mục tiêu', 'Quy cách / tối thiểu', 'Gợi ý đặt'],
+      block('Bảng tính điểm đặt lại', 'ROP = Lead time × Run-rate + Tồn an toàn · Tồn mục tiêu = ROP + chu kỳ đặt × Run-rate · Chỉ SKU "Dưới ROP" mới được đề xuất', table(
+        ['SKU', 'Tồn khả dụng', 'Đang về', 'Run-rate/ngày', 'Lead time', 'Tồn an toàn', 'ROP', 'Tình trạng', 'Tồn mục tiêu', 'Quy cách / tối thiểu', 'Gợi ý đặt'],
         data.predictions.map(row => [nameCell(lookup(data.products, row.product), row.product), vn(row.stock), vn(row.incoming),
-          vn(row.rate) + (row.estimated ? ' · Ước lượng' : ''), vn(row.lead) + ' ngày', vn(row.safety), vn(row.rop), vn(row.target),
+          vn(row.rate) + (row.estimated ? ' · Ước lượng' : ''), vn(row.lead) + ' ngày', vn(row.safety), vn(row.rop),
+          row.belowRop ? pill('near', 'Dưới ROP') : pill('done', 'Đủ tồn'), vn(row.target),
           vn(row.pack) + ' / ' + vn(row.moq),
-          row.pendingOrder ? pill('pending', 'Đã có ' + row.pendingOrder + ' chờ duyệt') : row.suggested ? pill('pending', vn(row.suggested)) : '—'])));
+          row.pendingOrder ? pill('pending', 'Đã có ' + row.pendingOrder + ' chờ duyệt')
+            : row.draftRef ? pill('open', 'Đang trong phiếu nháp ' + row.draftRef)
+              : row.suggested ? pill('pending', vn(row.suggested)) : '0'])));
   },
   handlers: {
-    generate: () => ask('Tính đề xuất Smart ROP', info('Tính lại ROP và tạo phiếu theo từng nhà cung cấp đủ điều kiện. Có thể giới hạn theo nhà cung cấp hoặc nhóm hàng.') +
+    generate: () => ask('Tính đề xuất Smart ROP', info('Tính lại ROP và tạo phiếu theo từng nhà cung cấp đủ điều kiện. Chọn nhà cung cấp thì chỉ hiện nhóm hàng nhà cung cấp đó cung cấp.') +
       fields(drop('Nhà cung cấp', 'supplier', optionsOf(vm.data.suppliers, 'Tất cả nhà cung cấp'), '', false),
-        drop('Nhóm hàng', 'category', optionsOf(vm.data.categories, 'Tất cả nhóm hàng'), '', false)),
-      'proposals.generate', values => ({ supplier: values.supplier, category: values.category }), { label: 'Tính và tạo phiếu', onResult: showRopReport }),
+        drop('Nhóm hàng', 'category', categoryChoices(''), '', false)),
+      'proposals.generate', values => ({ supplier: values.supplier, category: values.category }), {
+        label: 'Tính và tạo phiếu', onResult: showRopReport,
+        onOpen: dialog => {
+          const supplier = dialog.querySelector('select[name=supplier]');
+          const category = dialog.querySelector('select[name=category]');
+          supplier.onchange = () => {
+            category.innerHTML = categoryChoices(supplier.value).map(([key, text]) => option(key, text, key === '')).join('');
+          };
+        } }),
     manual: () => manualForm(),
     detail(i) {
       const row = vm.data.rows[i];
       docDialog('Đề xuất ' + row.id, (row.returnNote ? info('Quản lý yêu cầu chỉnh sửa: ' + row.returnNote, 'warning') : '') +
         basisTable(row.lines) + poLines(row) + detailPairs([['Nhà cung cấp', lookup(vm.data.suppliers, row.supplier)],
         ['Tiền hàng', currency(row.subtotal ?? row.total)], ['VAT', row.vatPercent !== undefined ? vn(row.vatPercent) + '% · ' + currency(row.vat) : '—'],
-        ['Phí vận chuyển', currency(row.shipping ?? 0)], ['Tổng thanh toán', currency(row.total)], ['Trạng thái', statusNames[row.status]]]));
+        ['Phí vận chuyển', currency(row.shipping ?? 0)], ['Tổng thanh toán', currency(row.total)], ['Trạng thái', statusNames[row.status]],
+        ...(row.cancelReason ? [['Lý do hủy', row.cancelReason]] : [])]) +
+        (row.removedLines?.length ? info('Dòng đã bỏ: ' + row.removedLines.map(item => item.product + ' (' + item.reason + ')').join('; ')) : ''));
     },
     submit(i) {
       const row = vm.data.rows[i];
@@ -67,24 +84,48 @@ screens.proposals = {
       ask('Rà soát & trình ' + row.id, (row.returnNote ? info('Quản lý yêu cầu chỉnh sửa: ' + row.returnNote, 'warning') : '') +
         info('Nhập 0 để bỏ dòng khỏi phiếu. Mọi thay đổi so với gợi ý đều bắt buộc có lý do.') +
         fields(number('Thuế VAT (%)', 'vatPercent', vatDefault, 0, .01), number('Phí vận chuyển', 'shipping', row.shipping ?? 0, 0)) +
-        qtyLines(row.lines, { caption: line => lookup(vm.data.products, line.product) + ' · Tồn KD ' + vn(line.stock ?? 0) +
+        qtyLines(row.lines, { caption: line => lookup(vm.data.products, line.product) + ' · Nguồn: ' + sourceOf(line) + ' · Tồn KD ' + vn(line.stock ?? 0) +
           ' · Run-rate ' + vn(line.rate ?? 0) + (line.estimated ? ' (ước lượng)' : '') + ' · Lead ' + vn(line.lead ?? 0) + ' ngày' +
           ' · ROP ' + vn(line.rop) + ' · Gợi ý ' + vn(line.suggested) + ' · Quy cách ' + vn(line.pack || 1) + ' · Tối thiểu ' + vn(line.moq || 1),
         current: line => line.quantity }),
       'proposals.submit', values => ({ id: row.id, vatPercent: values.vatPercent, shipping: values.shipping, ...readQty(values, row.lines) }),
-      { label: 'Trình phê duyệt', size: 'wide-dialog' });
+      { label: 'Trình phê duyệt', size: 'wide-dialog', message: 'Đã gửi duyệt. Quản lý siêu thị đã được thông báo.' });
+    },
+    cancel(i) {
+      const row = vm.data.rows[i];
+      confirmAction('Hủy phiếu ' + row.id, 'Phiếu chuyển sang "Đã hủy" và không thể trình duyệt nữa. Các SKU trong phiếu sẽ được Smart ROP xét lại ở lần tính sau.',
+        'proposals.cancel', { id: row.id }, { reason: 'Lý do hủy phiếu', label: 'Hủy phiếu' });
+    },
+    withdraw(i) {
+      const row = vm.data.rows[i];
+      confirmAction('Rút lại ' + row.id, 'Đơn đang chờ duyệt sẽ về trạng thái Nháp để chỉnh sửa và gửi duyệt lại. Quản lý siêu thị được thông báo.',
+        'proposals.withdraw', { id: row.id }, { reason: 'Lý do rút lại', label: 'Rút lại đơn' });
     }
   }
 };
+
+// Nhóm hàng hiển thị theo nhà cung cấp đã chọn: chỉ các nhóm NCC đó được khai báo cung cấp.
+// Chưa chọn NCC thì hiện hợp của các NCC đang hoạt động.
+function categoryChoices(supplierId) {
+  const suppliers = vm.data.suppliers || [];
+  const allowed = supplierId
+    ? (suppliers.find(row => row.id === supplierId)?.categories || [])
+    : [...new Set(suppliers.filter(row => row.status === 'active').flatMap(row => row.categories || []))];
+  return optionsOf((vm.data.categories || []).filter(category => allowed.includes(category.id)), 'Tất cả nhóm hàng');
+}
 
 // Kết quả tính Smart ROP: SKU đưa vào phiếu nháp và SKU không đủ điều kiện kèm lý do (đặc tả: rõ ràng buộc của luồng).
 function showRopReport(result) {
   const created = result.created || [];
   const skipped = result.skipped || [];
-  docDialog('Kết quả tính đề xuất', info(created.length ? 'Đã tạo hoặc cập nhật ' + result.count + ' phiếu nháp, gồm ' + created.length + ' dòng hàng.'
+  const merged = [...new Set(created.filter(row => row.merged).map(row => row.proposal))];
+  docDialog('Kết quả tính đề xuất', info(created.length ? 'Đã tạo hoặc cập nhật ' + result.count + ' phiếu nháp, gồm ' + created.length + ' dòng hàng.' +
+    ' Phiếu ở trạng thái Nháp, chưa gửi đi: mở "Rà soát & trình" để gửi Quản lý duyệt.'
     : (result.message || 'Chưa có SKU mới đủ điều kiện tạo đề xuất.'), created.length ? '' : 'warning') +
+    (merged.length ? info('Dòng hàng được gộp vào phiếu nháp có sẵn của cùng nhà cung cấp: ' + merged.join(', ') + '. Không tạo phiếu mới.') : '') +
     block('Đề xuất mới', 'Các SKU đủ điều kiện, đã đưa vào phiếu nháp', table(['SKU', 'Nhà cung cấp', 'Số lượng', 'Phiếu'], created.map(row => [
-      nameCell(lookup(vm.data.products, row.product), row.product), lookup(vm.data.suppliers, row.supplier), vn(row.quantity), code(row.proposal)]))) +
+      nameCell(lookup(vm.data.products, row.product), row.product), lookup(vm.data.suppliers, row.supplier), vn(row.quantity),
+      code(row.proposal) + (row.merged ? ' · gộp vào phiếu có sẵn' : ' · phiếu mới')]))) +
     block('Không đủ điều kiện', 'Các SKU không đưa vào đề xuất và lý do', table(['SKU', 'Nhà cung cấp', 'Lý do'], skipped.map(row => [
       nameCell(lookup(vm.data.products, row.product), row.product), row.supplier ? lookup(vm.data.suppliers, row.supplier) : '—', esc(row.reason)]))));
 }
@@ -104,35 +145,43 @@ function manualForm() {
 function poLines(row) {
   return table(['Sản phẩm', 'Số lượng', 'Đơn giá', 'Thành tiền', 'Đã nhận', 'Giải trình'], row.lines.map(line =>
     [nameCell(lookup(vm.data.products, line.product), line.product), vn(line.quantity), currency(line.cost),
-      currency(line.quantity * line.cost), vn(line.received), esc(line.approvalNote || line.reason || '—')]));
+      currency(line.quantity * line.cost), vn(line.received) + (line.closed ? ' · đóng ' + vn(line.closed) : ''), esc(line.approvalNote || line.reason || '—')]));
 }
 
 const poRef = row => row.poNo || row.proposal || row.id;
 const supplierInfo = row => vm.data.suppliers?.find(item => item.id === row.supplier);
 
-// Căn cứ tính toán đã lưu trên từng dòng: tồn khả dụng, đang về, Run-rate, Lead time, ROP, tồn mục tiêu, gợi ý.
+// Nguồn của dòng hàng (truy vết theo hậu điều kiện 2.3.2.11): "Smart ROP" hoặc "Lập thủ công: <lý do>". Dòng cũ không có thì "—".
+const sourceOf = line => line.origin || '—';
+
+// Căn cứ tính toán đã lưu trên từng dòng: nguồn, tồn khả dụng, đang về, Run-rate, Lead time, ROP, tồn mục tiêu, gợi ý.
 function basisTable(lines) {
-  return table(['SKU', 'Tồn khả dụng', 'Đang về', 'Run-rate/ngày', 'Lead time', 'ROP', 'Tồn mục tiêu', 'Gợi ý', 'Số lượng'],
-    lines.map(line => [nameCell(lookup(vm.data.products, line.product), line.product), vn(line.stock ?? 0), vn(line.incoming ?? 0),
+  return table(['SKU', 'Nguồn', 'Tồn khả dụng', 'Đang về', 'Run-rate/ngày', 'Lead time', 'ROP', 'Tồn mục tiêu', 'Gợi ý', 'Số lượng'],
+    lines.map(line => [nameCell(lookup(vm.data.products, line.product), line.product), esc(sourceOf(line)), vn(line.stock ?? 0), vn(line.incoming ?? 0),
       vn(line.rate ?? 0) + (line.estimated ? ' · Ước lượng' : ''), line.lead ? vn(line.lead) + ' ngày' : '—', vn(line.rop ?? 0),
       vn(line.target ?? 0), vn(line.suggested ?? 0), vn(line.quantity)]));
 }
 
 screens.po = {
   render(data, view) {
-    return standardHead(view) +
+    // Đặc tả 2.3.2.12 (dòng phụ bước 2): không có đơn chờ duyệt thì báo rõ cho người duyệt.
+    const nothingPending = can('po.approve') && !data.rows.some(row => row.status === 'pending');
+    return standardHead(view) + (nothingPending ? info('Không có đơn đặt hàng chờ duyệt.') : '') +
       gridTable(view, data.rows,
         (row, i) => [code(poRef(row)), nameCell(lookup(data.suppliers, row.supplier)), dateCell(row.date), esc(row.by || '—'), vn(row.lines.length), moneyCell(row.total), pill(row.status),
           rowLinks(rowButton('Xem PO', 'detail', i), row.status === 'pending' && canBtn('po.approve', 'Xét duyệt', 'approve', i),
-            row.status === 'approved' && canBtn('po.send', 'Ghi nhận gửi', 'send', i))],
-        { filter: ['pending', 'draft', 'approved', 'sent', 'partial', 'done', 'rejected'],
+            row.status === 'approved' && canBtn('po.send', 'Ghi nhận gửi', 'send', i),
+            ['approved', 'sent', 'partial'].includes(row.status) && canBtn('po.send', 'NCC không đủ hàng', 'close', i))],
+        { filter: ['pending', 'draft', 'approved', 'sent', 'partial', 'done', 'closed', 'rejected', 'cancelled'],
           search: row => [row.id, row.poNo, lookup(data.suppliers, row.supplier), row.proposal].join(' ') });
   },
   handlers: {
     detail(i) {
       const row = vm.data.rows[i];
-      const removed = row.removedLines?.length ? info('Dòng đã bỏ khi duyệt: ' + row.removedLines.map(item => item.product + ' (' + item.reason + ')').join('; '), 'warning') : '';
-      docDialog('Đơn đặt hàng ' + poRef(row), removed + basisTable(row.lines) + detailPairs([['Số PO', row.poNo || 'Chưa cấp (chờ duyệt)'],
+      const removed = row.removedLines?.length ? info('Dòng đã bỏ khi rà soát / duyệt: ' + row.removedLines.map(item => item.product + ' (' + item.reason + ')').join('; '), 'warning') : '';
+      const closed = row.status === 'closed' ? info('Đã đóng phần chưa giao: ' + (row.closedLines || []).map(item => lookup(vm.data.products, item.product) + ' ' + vn(item.quantity)).join(', ') +
+        '. Phản hồi NCC: ' + row.closeReason, 'warning') : '';
+      docDialog('Đơn đặt hàng ' + poRef(row), removed + closed + basisTable(row.lines) + detailPairs([['Số PO', row.poNo || 'Chưa cấp (chờ duyệt)'],
         ['Phiếu đề xuất', row.proposal || '—'], ['Nhà cung cấp', lookup(vm.data.suppliers, row.supplier)], ['Lead time', supplierInfo(row) ? vn(supplierInfo(row).lead) + ' ngày' : '—'],
         ['Hạn mức công nợ', currency(vm.data.limits.find(item => item.id === row.supplier)?.limit)], ['Công nợ hiện tại', currency(vm.data.limits.find(item => item.id === row.supplier)?.debt)], ['Ngày lập', dateFmt(row.date)],
         ['Dự kiến giao', dateFmt(row.due)], ['Trạng thái', statusNames[row.status]], ['Tiền hàng', currency(row.subtotal ?? row.total)],
@@ -152,16 +201,28 @@ screens.po = {
         info('Nhập số lượng 0 để xóa dòng hàng. Mọi thay đổi số lượng hoặc xóa dòng đều bắt buộc nhập lý do.') +
         fields(drop('Quyết định', 'decision', [['approved', 'Phê duyệt'], ['returned', 'Trả lại để chỉnh sửa'], ['rejected', 'Từ chối']]),
           textArea('Lý do / yêu cầu chỉnh sửa (bắt buộc khi trả lại hoặc từ chối)', 'reason', '', false)) +
-        qtyLines(row.lines, { caption: line => lookup(vm.data.products, line.product) + ' · Tồn KD ' + vn(line.stock ?? 0) +
+        qtyLines(row.lines, { caption: line => lookup(vm.data.products, line.product) + ' · Nguồn: ' + sourceOf(line) + ' · Tồn KD ' + vn(line.stock ?? 0) +
           ' · Run-rate ' + vn(line.rate ?? 0) + ' · ROP ' + vn(line.rop ?? 0) + ' · Lý do ' + (line.reason || '—'),
           label: 'Số lượng duyệt', current: line => line.quantity }),
       'po.approve', values => ({ id: row.id, version: row.version || 1, ...values, ...readQty(values, row.lines) }), { size: 'wide-dialog' });
     },
     send(i) {
       const row = vm.data.rows[i];
-      ask('Ghi nhận gửi ' + row.id, info('Mở chi tiết PO để in hoặc lưu PDF gửi nhà cung cấp. Nhập thông tin bàn giao sau khi gửi.') +
+      ask('Ghi nhận gửi ' + poRef(row), info('Mở chi tiết PO để in hoặc lưu PDF gửi nhà cung cấp. Nhập thông tin bàn giao sau khi gửi.') +
         fields(field('Kênh gửi hoặc mã xác nhận', 'reference', { placeholder: 'Ví dụ: Email đơn đặt hàng' })),
       'po.send', values => ({ id: row.id, ...values }), { label: 'Đánh dấu đã gửi' });
+    },
+    // QT-10 dòng thay thế bước 5: NCC báo không đủ hàng → ghi nhận phản hồi, đóng phần chưa giao, báo lại Quản lý.
+    close(i) {
+      const row = vm.data.rows[i];
+      const left = row.lines.filter(line => line.quantity - line.received > 0);
+      ask('NCC không đủ hàng · ' + poRef(row), info('Phần chưa giao của đơn sẽ được đóng và không còn tính vào hàng đang về. Hàng đã nhập giữ nguyên. ' +
+        'Quản lý siêu thị được thông báo; Smart ROP sẽ đề xuất lại nếu mặt hàng vẫn dưới ROP.', 'warning') +
+        table(['Sản phẩm', 'Đặt', 'Đã nhận', 'Sẽ đóng'], left.map(line => [nameCell(lookup(vm.data.products, line.product), line.product),
+          vn(line.quantity), vn(line.received), vn(line.quantity - line.received)])) +
+        fields(textArea('Phản hồi của nhà cung cấp / lý do đóng đơn', 'reason')),
+      'po.close', values => ({ id: row.id, version: row.version || 1, reason: values.reason }),
+      { label: 'Đóng phần chưa giao', message: 'Đã đóng phần chưa giao và báo Quản lý siêu thị.' });
     }
   }
 };
@@ -377,78 +438,281 @@ screens.complaints = {
   }
 };
 
+// ---- QT-11 · Theo dõi công nợ & Ủy nhiệm chi (use case 2.3.2.19, sơ đồ 2.22 / 3.33, giao diện 3.30 / 4.19, R9, Bảng 3.24) ----
 function ageBand(date) {
   const days = -dueDays(date);
-  if (days <= 0) return 'Chưa quá hạn';
-  if (days <= 30) return 'Quá hạn 1–30 ngày';
-  if (days <= 60) return 'Quá hạn 31–60 ngày';
-  if (days <= 90) return 'Quá hạn 61–90 ngày';
-  return 'Quá hạn trên 90 ngày';
+  if (days < 0) return 'Chưa đến hạn (còn ' + (-days) + ' ngày)';
+  if (days === 0) return 'Đến hạn hôm nay';
+  if (days <= 30) return 'Quá hạn ' + days + ' ngày (1–30)';
+  if (days <= 60) return 'Quá hạn ' + days + ' ngày (31–60)';
+  if (days <= 90) return 'Quá hạn ' + days + ' ngày (61–90)';
+  return 'Quá hạn ' + days + ' ngày (> 90)';
+}
+
+// Đọc số tiền bằng chữ cho mẫu Ủy nhiệm chi (đọc theo nhóm ba chữ số: trăm, mươi, linh, mốt, lăm).
+function moneyWords(value) {
+  const digits = ['không', 'một', 'hai', 'ba', 'bốn', 'năm', 'sáu', 'bảy', 'tám', 'chín'];
+  const triple = (n, full) => {
+    const [h, t, u] = [Math.floor(n / 100), Math.floor(n / 10) % 10, n % 10];
+    const words = [];
+    if (full || h) words.push(digits[h] + ' trăm');
+    if (t === 0) { if (u && (full || h)) words.push('linh'); }
+    else words.push(t === 1 ? 'mười' : digits[t] + ' mươi');
+    if (u) words.push(u === 1 && t > 1 ? 'mốt' : u === 5 && t > 0 ? 'lăm' : digits[u]);
+    return words.join(' ');
+  };
+  let n = Math.round(Math.abs(Number(value) || 0));
+  if (!n) return 'Không đồng';
+  const groups = [];
+  while (n) { groups.push(n % 1000); n = Math.floor(n / 1000); }
+  const units = ['', ' nghìn', ' triệu', ' tỷ', ' nghìn tỷ', ' triệu tỷ'];
+  const text = groups.map((group, index) => group ? triple(group, index < groups.length - 1) + units[index] : '').reverse().filter(Boolean).join(' ');
+  return text.charAt(0).toUpperCase() + text.slice(1) + ' đồng';
+}
+
+// Ràng buộc của một phiếu nhập khi đưa vào lệnh chi, đúng thứ tự máy chủ kiểm tra (operations.js · finance.create).
+function payableCheck(data, receipt, value, ignore) {
+  const balance = receipt.total - receipt.paid;
+  const holder = data.rows.find(row => row.status === 'pending' && row.id !== ignore && row.lines.some(line => line.receipt === receipt.id));
+  if (holder) return { tone: 'bad', text: 'Hóa đơn đã tồn tại trong lệnh chi khác (' + holder.id + '), không thể chọn trùng' };
+  const days = dueDays(receipt.due);
+  if (days > 0) return { tone: 'bad', text: 'Chưa đến hạn thanh toán (còn ' + days + ' ngày)' };
+  if (!(value >= 1)) return { tone: 'bad', text: 'Nhập số tiền thực chi ≥ 1 ₫' };
+  if (value > balance) return { tone: 'bad', text: 'Vượt dư nợ còn lại ' + currency(balance) };
+  if (value < balance) return { tone: 'info', text: 'Thanh toán một phần · còn nợ ' + currency(balance - value) };
+  return { tone: 'ok', text: 'Tất toán phiếu' };
+}
+
+function uncForm(prefill = {}) {
+  const data = vm.data;
+  const previous = prefill.replaces ? data.rows.find(row => row.id === prefill.replaces) : null;
+  const intro = previous ? info('Trình lại thay lệnh ' + previous.id + ' bị từ chối. Lý do của Quản lý: "' + (previous.noteReview || '—') +
+    '". Điều chỉnh số tiền / phiếu nhập theo yêu cầu rồi trình lại; lệnh cũ giữ nguyên để đối chiếu.', 'warning') : '';
+  const supplierChoices = previous ? optionsOf(data.suppliers.filter(row => row.id === previous.supplier))
+    : optionsOf(data.suppliers, 'Chọn nhà cung cấp', row => row.name + ' · nợ ' + currency(row.debt));
+  const content = intro + fields(drop('Nhà cung cấp thụ hưởng', 'supplier', supplierChoices, prefill.supplier || ''),
+    textArea('Nội dung chuyển khoản', 'note', prefill.note || '')) + renderTemplate('payable-list') + '<p class="unc-caption">Đối chiếu công nợ & phê duyệt chi</p><div id="unc-summary" class="receipt-summary"></div>';
+  ask(previous ? 'Trình lại ủy nhiệm chi thay ' + previous.id : 'Lập ủy nhiệm chi', content, 'finance.create', (values, form) => ({
+    supplier: values.supplier, note: values.note, ...(previous ? { replaces: previous.id } : {}),
+    lines: [...form.querySelectorAll('[data-pay-id]:checked')].map(node => ({ receipt: node.dataset.payId, value: values['pay-' + node.dataset.payId] }))
+  }), { label: 'Trình phê duyệt lệnh chi', size: 'wide-dialog', message: 'Đã trình lệnh chi, chờ Quản lý duyệt.', onOpen: node => {
+    const form = node.querySelector('form');
+    const supplier = node.querySelector('[name=supplier]');
+    const note = node.querySelector('[name=note]');
+    const target = node.querySelector('#payable-list');
+    let noteTouched = Boolean(prefill.note);
+    note.addEventListener('input', () => { noteTouched = true; });
+    const selectedIds = () => [...form.querySelectorAll('[data-pay-id]:checked')].map(box => box.dataset.payId);
+    const refresh = () => {
+      const selected = data.suppliers.find(row => row.id === supplier.value);
+      let total = 0, errors = 0;
+      for (const box of form.querySelectorAll('[data-pay-id]')) {
+        const receipt = data.receipts.find(row => row.id === box.dataset.payId);
+        const input = form.querySelector('[name="pay-' + receipt.id + '"]');
+        input.disabled = !box.checked;
+        const value = input.value === '' ? NaN : Number(input.value);
+        const result = payableCheck(data, receipt, value);
+        // Phiếu chưa chọn: vẫn báo trước lý do không chọn được (chưa đến hạn / đang ở lệnh chi khác).
+        const blocked = payableCheck(data, receipt, receipt.total - receipt.paid);
+        form.querySelector('[data-pay-check="' + receipt.id + '"]').innerHTML = box.checked ? chip(result.tone, result.text)
+          : blocked.tone === 'bad' ? chip('warn', blocked.text) : chip('wait', 'Chưa chọn');
+        if (box.checked) { total += Number.isFinite(value) ? value : 0; if (result.tone === 'bad') errors++; }
+      }
+      const picked = selectedIds();
+      if (!selected) errors++;
+      else if (!selected.bank) errors++;
+      if (!picked.length) errors++;
+      const debt = selected?.debt || 0;
+      const overR9 = selected && total > debt;
+      if (overR9) errors++;
+      if (selected && !noteTouched) note.value = picked.length ? 'Thanh toán công nợ theo phiếu nhập ' + picked.join(', ') + ' - ' + selected.name : '';
+      node.querySelector('#unc-summary').innerHTML = !selected ? '<div>' + chip('wait', 'Chọn nhà cung cấp để xem phiếu nhập còn dư nợ') + '</div>' :
+        '<div><span>Hạn mức công nợ</span><strong>' + currency(selected.limit) + '</strong></div>' +
+        '<div><span>Công nợ hiện tại</span><strong>' + currency(debt) + '</strong></div>' +
+        '<div><span>Số tiền lập lệnh UNC (' + picked.length + ' phiếu)</span><strong>' + currency(total) + '</strong></div>' +
+        '<div><span>Công nợ dự kiến sau chi</span><strong>' + currency(debt - total) + '</strong></div>' +
+        '<div class="unc-state">' + (overR9 ? chip('bad', 'Vượt công nợ hiện tại (R9)') : errors ? chip('bad', 'Còn ' + errors + ' điểm cần xử lý') : chip('ok', 'Sẵn sàng trình phê duyệt lệnh chi')) + '</div>';
+    };
+    const render = () => {
+      const selected = data.suppliers.find(row => row.id === supplier.value);
+      if (!selected) { target.innerHTML = ''; refresh(); return; }
+      const open = data.receipts.filter(row => row.supplier === selected.id && row.paid < row.total).sort((a, b) => a.due.localeCompare(b.due));
+      const preset = new Map((prefill.lines || []).map(line => [line.receipt, line.value]));
+      target.innerHTML = detailPairs([['Đơn vị thụ hưởng', selected.name], ['Số tài khoản thụ hưởng', selected.bank || '—'],
+        ['Ngày lập lệnh', dateFmt(localDay())], ['Trạng thái UNC', 'Chờ duyệt (sau khi trình)']]) +
+        (selected.bank ? '' : info(selected.name + ' chưa khai báo tài khoản ngân hàng thụ hưởng: cập nhật hồ sơ nhà cung cấp trước khi lập lệnh chi.', 'warning')) +
+        (selected.debt > selected.limit ? info('Công nợ hiện tại vượt hạn mức ' + currency(selected.limit) + ': ưu tiên thanh toán các phiếu quá hạn.', 'warning') : '') +
+        (open.length ? table(['Chọn', 'Phiếu nhập', 'Hạn thanh toán', 'Dư nợ còn lại', 'Số tiền thực chi', 'Kiểm tra'],
+          open.map(row => {
+            const balance = row.total - row.paid;
+            return [renderTemplate('payable-checkbox', { id: row.id }), nameCell(row.id, 'Chứng từ ' + (row.doc || '—')),
+              nameCell(dateFmt(row.due), ageBand(row.due)), nameCell(currency(balance), 'Giá trị ' + currency(row.total) + ' · đã trả ' + currency(row.paid) +
+                (row.credit ? ' (cấn trừ trả hàng ' + currency(row.credit) + ')' : '')),
+              number('Số tiền', 'pay-' + row.id, preset.get(row.id) ?? balance, 1), '<span data-pay-check="' + esc(row.id) + '"></span>'];
+          })) : info(selected.name + ' không còn phiếu nhập nào có dư nợ.'));
+      target.querySelectorAll('[data-pay-id]').forEach(box => {
+        box.checked = preset.size ? preset.has(box.dataset.payId) : false;
+      });
+      refresh();
+    };
+    supplier.onchange = () => { prefill = { ...prefill, lines: [] }; if (!previous) noteTouched = false; render(); };
+    target.addEventListener('input', refresh);
+    target.addEventListener('change', refresh);
+    render();
+  } });
+}
+
+// Trạng thái lệnh chi theo use case (Chờ duyệt, Đã duyệt, Từ chối) và sơ đồ 2.22 (đã chuyển khoản, Đã thanh toán khi NCC xác nhận).
+const uncPill = row => row.paidAt ? pill('paid', 'Đã thanh toán') : row.transferRef ? pill('sent', 'Đã chuyển khoản · chờ NCC xác nhận') : pill(row.status);
+
+// Bảng đối chiếu từng phiếu của lệnh chi với dư nợ hiện tại (Quản lý xem trước khi duyệt, Kế toán xem trong chứng từ).
+function uncLines(data, row, live) {
+  const lines = row.lines.map((line, index) => {
+    const receipt = data.receipts.find(item => item.id === line.receipt) || { total: 0, paid: 0, due: '' };
+    const balance = receipt.total - receipt.paid;
+    const cells = [vn(index + 1), code(line.receipt), esc(receipt.doc || '—'), dateCell(receipt.due)];
+    if (!live) return [...cells, moneyCell(line.value)];
+    const state = line.value > balance ? chip('bad', 'Dư nợ đã thay đổi') : line.value < balance ? chip('info', 'Một phần · còn ' + currency(balance - line.value))
+      : chip('ok', 'Tất toán');
+    return [...cells, currency(balance), moneyCell(line.value), state];
+  });
+  const total = ['', '<strong>Cộng</strong>', '', '', ...(live ? [''] : []), '<strong>' + currency(row.total) + '</strong>', ...(live ? [''] : [])];
+  return table(['STT', 'Phiếu nhập', 'Chứng từ NCC', 'Hạn thanh toán', ...(live ? ['Dư nợ hiện tại'] : []), 'Số tiền chi', ...(live ? ['Đối chiếu'] : [])],
+    [...lines, total]);
 }
 
 screens.finance = {
   render(data, view) {
     const debt = totalOf(data.suppliers, row => row.debt);
     const overdue = totalOf(data.receipts.filter(row => dueDays(row.due) < 0), row => row.total - row.paid);
+    const waiting = data.rows.filter(row => row.status === 'approved' && !row.paidAt).length;
     return standardHead(view) + metrics(
       metric('Tổng công nợ phải trả', currency(debt), data.suppliers.length + ' nhà cung cấp', 'money'),
-      metric('Công nợ quá hạn', currency(overdue), 'Dư nợ theo hạn thanh toán', 'clock', 'amber'),
-      metric('Lệnh chi chờ duyệt', vn(data.rows.filter(row => row.status === 'pending').length), 'Cần quản lý xác nhận', 'file', 'blue')
+      metric('Công nợ quá hạn', currency(overdue), 'Dư nợ đã qua hạn thanh toán', 'clock', 'amber'),
+      metric('Lệnh chi chờ duyệt', vn(data.rows.filter(row => row.status === 'pending').length), waiting ? waiting + ' lệnh đã duyệt chưa đánh dấu Đã thanh toán' : 'Cần Quản lý phê duyệt', 'file', 'blue')
     ) +
-      // Đặc tả QT-11 / Use Case Công nợ: phân loại dư nợ theo tuổi nợ (đến hạn, quá hạn 30/60/90 ngày).
-      block('Sổ công nợ nhà cung cấp', 'Đối chiếu phiếu nhập và tuổi nợ', table(['Nhà cung cấp', 'Phải trả', 'Hạn mức', 'Đến hạn', 'Quá hạn ≤ 30', 'Quá hạn 31–60', 'Quá hạn 61–90', 'Quá hạn > 90', ''],
-        data.suppliers.map((row, i) => {
-          const open = data.receipts.filter(item => item.supplier === row.id && item.paid < item.total);
-          const band = (from, to) => currency(totalOf(open.filter(item => dueDays(item.due) >= from && dueDays(item.due) <= to), item => item.total - item.paid));
-          return [nameCell(row.name, row.id), moneyCell(row.debt), currency(row.limit), band(0, Infinity), band(-30, -1), band(-60, -31),
-            band(-90, -61), band(-Infinity, -91), rowButton('Xem sổ nợ', 'ledger', i)];
-        }))) +
-      gridTable(view, data.rows, (row, i) =>
-        [code(row.id), nameCell(row.recipient, row.note), moneyCell(row.total), dateCell(row.date), pill(row.status), rowButton('Xem chứng từ', 'detail', i) +
-          (row.status === 'pending' ? canBtn('finance.approve', 'Xét duyệt', 'approve', i) : '')], { filter: ['pending', 'approved', 'rejected'] });
+      // Bước 2: tổng hợp công nợ theo tuổi nợ (chưa đến hạn, đến hạn, quá hạn 30/60/90 ngày) và hạn mức từng NCC.
+      block('Sổ công nợ nhà cung cấp', 'Dư nợ phiếu nhập theo tuổi nợ · đến hạn = hạn thanh toán là hôm nay',
+        table(['Nhà cung cấp', 'Phải trả', 'Hạn mức', 'Chưa đến hạn', 'Đến hạn', 'Quá hạn 1–30', 'Quá hạn 31–60', 'Quá hạn 61–90', 'Quá hạn > 90', ''],
+          data.suppliers.map((row, i) => {
+            const open = data.receipts.filter(item => item.supplier === row.id && item.paid < item.total);
+            const band = (from, to) => {
+              const value = totalOf(open.filter(item => -dueDays(item.due) >= from && -dueDays(item.due) <= to), item => item.total - item.paid);
+              return value ? currency(value) : '—';
+            };
+            return [nameCell(row.name, row.bank ? 'TK: ' + row.bank : 'Chưa khai báo tài khoản thụ hưởng'), moneyCell(row.debt),
+              currency(row.limit) + (row.debt > row.limit ? ' ' + chip('bad', 'Vượt hạn mức') : ''),
+              band(-Infinity, -1), band(0, 0), band(1, 30), band(31, 60), band(61, 90), band(91, Infinity),
+              rowButton('Xem sổ nợ', 'ledger', i) + (row.debt > 0 ? canBtn('finance.create', 'Lập UNC', 'createFor', i) : '')];
+          }))) +
+      gridTable(view, data.rows, (row, i) => {
+        const notes = [row.note, row.replaces ? 'Trình lại thay ' + row.replaces : '', row.replacedBy ? 'Đã trình lại thành ' + row.replacedBy : '',
+          row.status === 'rejected' && row.noteReview ? 'Lý do từ chối: ' + row.noteReview : '', row.transferRef ? 'Mã GD ' + row.transferRef : '',
+          row.transferAttempts?.length && !row.transferRef ? 'Chuyển khoản lỗi ' + row.transferAttempts.length + ' lần' : '',
+          row.followUps?.length && !row.paidAt ? 'Đang đối soát với NCC' : '']
+          .filter(Boolean).join(' · ');
+        return [code(row.id), nameCell(row.recipient, notes), dateCell(row.date), moneyCell(row.total), uncPill(row),
+          rowButton('Xem chứng từ', 'detail', i) +
+          (row.status === 'pending' && row.by !== vm.user.id ? canBtn('finance.approve', 'Xét duyệt', 'approve', i) : '') +
+          (row.status === 'rejected' && !row.replacedBy ? canBtn('finance.create', 'Trình lại', 'resubmit', i) : '') +
+          (row.status === 'approved' && !row.transferRef ? canBtn('finance.create', 'Chuyển khoản', 'transfer', i) : '') +
+          (row.transferRef && !row.paidAt ? canBtn('finance.create', 'NCC xác nhận', 'confirm', i) : '')];
+      }, { filter: ['pending', 'approved', 'rejected'], search: row => [row.id, row.recipient, row.note, row.transferRef, ...row.lines.map(line => line.receipt)].join(' ') });
   },
   handlers: {
+    // Bước 3: chi tiết sổ công nợ của một NCC (phiếu nhập, đã trả, còn nợ, tuổi nợ, lệnh chi liên quan).
     ledger(i) {
-      const row = vm.data.suppliers[i];
-      const lines = vm.data.receipts.filter(receipt => receipt.supplier === row.id);
-      docDialog('Sổ công nợ · ' + row.name, detailPairs([['Dư nợ', currency(row.debt)], ['Hạn mức', currency(row.limit)], ['Thụ hưởng', row.bank]]) +
-        table(['Phiếu nhập', 'Hạn thanh toán', 'Tuổi nợ', 'Giá trị', 'Đã trả', 'Còn nợ'], lines.map(line => [
-          code(line.id), dateCell(line.due), esc(line.paid === line.total ? 'Đã tất toán' : ageBand(line.due)), currency(line.total), currency(line.paid), currency(line.total - line.paid)
+      const data = vm.data;
+      const row = data.suppliers[i];
+      const lines = data.receipts.filter(receipt => receipt.supplier === row.id).sort((a, b) => a.due.localeCompare(b.due));
+      const inPayment = id => data.rows.filter(payment => payment.lines.some(line => line.receipt === id))
+        .map(payment => payment.id + ' (' + (statusNames[payment.status] || payment.status).toLowerCase() + ')').join(', ');
+      docDialog('Sổ công nợ · ' + row.name, detailPairs([['Công nợ hiện tại', currency(row.debt)], ['Hạn mức', currency(row.limit)],
+        ['Tài khoản thụ hưởng', row.bank || 'Chưa khai báo']]) +
+        table(['Phiếu nhập', 'Chứng từ NCC', 'Hạn thanh toán', 'Tuổi nợ', 'Giá trị', 'Đã trả', 'Còn nợ', 'Lệnh chi'], lines.map(line => [
+          code(line.id), esc(line.doc || '—'), dateCell(line.due), esc(line.paid >= line.total ? 'Đã tất toán' : ageBand(line.due)), currency(line.total),
+          nameCell(currency(line.paid), line.credit ? 'gồm cấn trừ trả hàng ' + currency(line.credit) : ''), moneyCell(line.total - line.paid),
+          esc(inPayment(line.id) || '—')
         ])));
     },
-    create() {
-      const data = vm.data;
-      const content = fields(drop('Nhà cung cấp thụ hưởng', 'supplier', optionsOf(data.suppliers, 'Chọn nhà cung cấp')),
-        textArea('Nội dung chuyển khoản', 'note')) + renderTemplate('payable-list');
-      ask('Lập ủy nhiệm chi', content, 'finance.create', (values, form) => ({
-        ...values, lines: [...form.querySelectorAll('[data-pay-id]:checked')].map(node => ({ receipt: node.dataset.payId, value: values['pay-' + node.dataset.payId] }))
-      }), { label: 'Trình phê duyệt', size: 'wide-dialog', onOpen: node => {
-        const supplier = node.querySelector('[name=supplier]');
-        const target = node.querySelector('#payable-list');
-        const update = () => {
-          const selected = data.suppliers.find(row => row.id === supplier.value);
-          // Đặc tả QT-11 bước 4: chỉ hiển thị phiếu nhập đã đến hạn, còn dư nợ và chưa nằm trong lệnh chi chờ duyệt.
-          const available = data.receipts.filter(row => row.supplier === supplier.value && row.paid < row.total && row.due <= localDay() &&
-            !data.rows.some(payment => payment.status === 'pending' && payment.lines.some(line => line.receipt === row.id)));
-          target.innerHTML = (selected ? info('Tài khoản thụ hưởng · ' + (selected.bank || 'Chưa khai báo')) : '') +
-            (available.length ? table(['Chọn', 'Phiếu nhập', 'Hạn', 'Dư nợ', 'Thực chi'], available.map(row => [
-              renderTemplate('payable-checkbox', { id: row.id }),
-              code(row.id), dateCell(row.due), currency(row.total - row.paid),
-              number('Số tiền', 'pay-' + row.id, row.total - row.paid, 1)
-            ])) : info('Chọn nhà cung cấp có phiếu nhập còn dư nợ và chưa nằm trong lệnh chi chờ duyệt.'));
-        };
-        supplier.onchange = update;
-        update();
-      } });
-    },
-    detail(i) {
+    create() { uncForm(); },
+    createFor(i) { uncForm({ supplier: vm.data.suppliers[i].id }); },
+    // Rẽ nhánh từ bước 8 (sơ đồ 2.22): lệnh bị từ chối → rà soát, điều chỉnh → trình lại.
+    resubmit(i) {
       const row = vm.data.rows[i];
-      docDialog('Ủy nhiệm chi ' + row.id, detailPairs([['Thụ hưởng', row.recipient], ['Tài khoản', row.bank], ['Ngày lập', dateFmt(row.date)],
-        ['Số tiền chi', currency(row.total)], ['Nội dung', row.note], ['Trạng thái', statusNames[row.status]], ['Người lập', row.by],
-        ['Người duyệt', row.reviewer], ['Ghi chú', row.noteReview || '—']]) +
-        table(['Chứng từ nhập', 'Thực chi'], row.lines.map(line => [code(line.receipt), moneyCell(line.value)])));
+      uncForm({ supplier: row.supplier, replaces: row.id, note: row.note, lines: row.lines });
     },
-    approve(i) { decisionForm('Xét duyệt ' + vm.data.rows[i].id, 'finance.approve', vm.data.rows[i].id); }
+    // Mẫu Ủy nhiệm chi: chỉ lệnh đã duyệt mới dùng để giao dịch ngân hàng (bước 9–10).
+    detail(i) {
+      const data = vm.data;
+      const row = data.rows[i];
+      const notice = row.status === 'approved' ? (row.paidAt ? '' : info(row.transferRef ? 'Đã chuyển khoản, chờ nhà cung cấp gửi biên nhận / email xác nhận ' +
+        'rồi bấm "NCC xác nhận".' : 'Lệnh chi đã duyệt, công nợ đã ghi giảm. In chứng từ này để chuyển khoản rồi bấm "Chuyển khoản" để ghi kết quả.')) : info('Lệnh chi ' + (statusNames[row.status] || row.status).toLowerCase() +
+        ', chưa dùng để giao dịch ngân hàng.', 'warning');
+      docDialog('Ủy nhiệm chi ' + row.id, notice + detailPairs([['Số UNC', row.id], ['Ngày lập', dateFmt(row.date)],
+        ['Đơn vị trả tiền', 'Siêu thị GreenMart'], ['Đơn vị thụ hưởng', row.recipient], ['Số tài khoản thụ hưởng', row.bank],
+        ['Số tiền bằng số', currency(row.total)], ['Số tiền bằng chữ', moneyWords(row.total)], ['Nội dung chuyển khoản', row.note],
+        ['Người lập', row.by], ['Người duyệt', row.reviewer || '—'], ['Trạng thái', statusNames[row.status] || row.status],
+        ['Ghi chú duyệt', row.noteReview || '—'], ...(row.debtBefore !== undefined ? [['Công nợ NCC lúc lập', currency(row.debtBefore)]] : []),
+        ...(row.debtAfter !== undefined ? [['Công nợ NCC sau duyệt', currency(row.debtAfter)]] : []),
+        ...(row.replaces ? [['Trình lại thay', row.replaces]] : []), ...(row.replacedBy ? [['Đã trình lại thành', row.replacedBy]] : []),
+        ...(row.transferAttempts || []).map((item, n) => ['Chuyển khoản lỗi lần ' + (n + 1), dateFmt(item.at) + ' · ' + item.reason]),
+        ...(row.transferRef ? [['Mã giao dịch ngân hàng', row.transferRef], ['Ngày chuyển khoản', dateFmt(row.transferredAt)]] : []),
+        ...(row.followUps || []).map((item, n) => ['Đối soát với NCC lần ' + (n + 1), dateFmt(item.at) + ' · ' + item.note]),
+        ...(row.paidAt ? [['Đã thanh toán (NCC xác nhận)', dateFmt(row.paidAt) + ' · ' + row.supplierReceipt]] : [])]) +
+        uncLines(data, row, false));
+    },
+    // Bước 8: Quản lý đối soát thụ hưởng, số tiền từng phiếu với dư nợ hiện tại và công nợ trước/sau rồi quyết định.
+    approve(i) {
+      const data = vm.data;
+      const row = data.rows[i];
+      const supplier = data.suppliers.find(item => item.id === row.supplier) || { debt: 0, limit: 0 };
+      const changed = supplier.debt < row.total || row.lines.some(line => {
+        const receipt = data.receipts.find(item => item.id === line.receipt);
+        return !receipt || receipt.paid + line.value > receipt.total;
+      });
+      ask('Xét duyệt ủy nhiệm chi ' + row.id, info('Phê duyệt: công nợ NCC và dư nợ từng phiếu nhập được ghi giảm ngay. Từ chối: công nợ giữ nguyên, ' +
+        'Kế toán nhận thông báo kèm lý do để rà soát và trình lại.') +
+        (changed ? info('Dư nợ đã thay đổi sau khi lập lệnh: hệ thống sẽ chặn phê duyệt. Hãy từ chối để Kế toán lập lại.', 'warning') : '') +
+        detailPairs([['Đơn vị thụ hưởng', row.recipient], ['Số tài khoản', row.bank], ['Nội dung chuyển khoản', row.note], ['Người lập', row.by],
+          ['Ngày lập', dateFmt(row.date)], ...(row.replaces ? [['Trình lại thay', row.replaces]] : [])]) +
+        uncLines(data, row, true) +
+        '<p class="unc-caption">Đối chiếu công nợ & phê duyệt chi</p><div class="receipt-summary"><div><span>Hạn mức công nợ</span><strong>' + currency(supplier.limit) + '</strong></div>' +
+        '<div><span>Công nợ hiện tại</span><strong>' + currency(supplier.debt) + '</strong></div>' +
+        '<div><span>Số tiền lập lệnh UNC</span><strong>' + currency(row.total) + '</strong></div>' +
+        '<div><span>Công nợ dự kiến sau chi</span><strong>' + currency(supplier.debt - row.total) + '</strong></div></div>' +
+        fields(drop('Quyết định', 'decision', [['approved', 'Phê duyệt'], ['rejected', 'Từ chối']]),
+          textArea('Lý do (bắt buộc khi từ chối)', 'reason', '', false)),
+      'finance.approve', values => ({ id: row.id, ...values }), { size: 'wide-dialog', message: 'Đã lưu quyết định duyệt lệnh chi.' });
+    },
+    // Bước 10 / sơ đồ 2.22 "Chuyển khoản thành công?": Có → lưu mã giao dịch; Không → ghi lỗi, kiểm tra thụ hưởng, chuyển lại.
+    transfer(i) {
+      const row = vm.data.rows[i];
+      ask('Chuyển khoản theo lệnh chi ' + row.id, info('Nộp ủy nhiệm chi tại ngân hàng hoặc chuyển qua Internet Banking rồi ghi kết quả. ' +
+        'Không thành công (lỗi mạng, sai số tài khoản): ghi lý do, kiểm tra lại thông tin thụ hưởng rồi thực hiện lại. ' +
+        'Công nợ đã được ghi giảm khi Quản lý phê duyệt nên không đổi ở bước này.') +
+        (row.transferAttempts?.length ? info('Đã có ' + row.transferAttempts.length + ' lần chuyển khoản không thành công, lần gần nhất: ' +
+          row.transferAttempts.at(-1).reason, 'warning') : '') +
+        detailPairs([['Đơn vị thụ hưởng', row.recipient], ['Số tài khoản', row.bank], ['Số tiền', currency(row.total)], ['Bằng chữ', moneyWords(row.total)],
+          ['Nội dung', row.note]]) +
+        fields(drop('Chuyển khoản thành công?', 'result', [['success', 'Có · ngân hàng báo thành công'], ['failed', 'Không · giao dịch lỗi']]),
+          field('Mã giao dịch ngân hàng (khi thành công)', 'reference', { placeholder: 'Ví dụ: FT26120512345', required: false }),
+          textArea('Lý do lỗi (khi không thành công)', 'reason', '', false)),
+      'finance.transfer', values => ({ id: row.id, ...values }), { label: 'Ghi kết quả chuyển khoản', message: 'Đã ghi kết quả chuyển khoản.' });
+    },
+    // Sơ đồ 2.22 "NCC đã nhận tiền và xác nhận?": Có → đánh dấu "Đã thanh toán", lưu chứng từ; Không → đối soát với ngân hàng / NCC.
+    confirm(i) {
+      const row = vm.data.rows[i];
+      ask('Xác nhận của nhà cung cấp · ' + row.id, info('Có: nhà cung cấp đã gửi biên nhận / email xác nhận đã thu đủ tiền → lệnh được đánh dấu ' +
+        '"Đã thanh toán" và lưu chứng từ ngân hàng. Không: liên hệ ngân hàng lấy ủy nhiệm chi / sao kê có mộc để đối soát với nhà cung cấp, ' +
+        'ghi lại nội dung đối soát; khi nhà cung cấp xác nhận thì ghi lại "Có".') +
+        detailPairs([['Nhà cung cấp', row.recipient], ['Số tiền', currency(row.total)], ['Mã giao dịch', row.transferRef],
+          ['Ngày chuyển khoản', dateFmt(row.transferredAt)]]) +
+        (row.followUps?.length ? info('Đã đối soát ' + row.followUps.length + ' lần, gần nhất: ' + row.followUps.at(-1).note, 'warning') : '') +
+        fields(drop('NCC đã nhận tiền và xác nhận?', 'confirmed', [['yes', 'Có'], ['no', 'Không']]),
+          textArea('Biên nhận / email xác nhận của NCC, hoặc nội dung đối soát với ngân hàng', 'note')),
+      'finance.confirm', values => ({ id: row.id, ...values }), { label: 'Lưu', message: 'Đã lưu xác nhận của nhà cung cấp.' });
+    }
   }
 };
 
@@ -533,12 +797,13 @@ const operationLabels = {
   'disposal.create': 'Lập biên bản xuất hủy',
   'disposal.approve': 'Xét duyệt xuất hủy', 'disposal.execute': 'Xuất hủy', 'supplierReturns.create': 'Lập phiếu trả NCC',
   'supplierReturns.approve': 'Duyệt trả nhà cung cấp', 'supplierReturns.execute': 'Xuất trả nhà cung cấp',
-  'proposals.generate': 'Tạo đề xuất Smart ROP', 'proposals.submit': 'Trình đơn PO', 'po.approve': 'Xét duyệt PO',
+  'proposals.generate': 'Tạo đề xuất Smart ROP', 'proposals.manual': 'Lập đề xuất thủ công', 'proposals.submit': 'Trình đơn PO',
+  'proposals.cancel': 'Hủy phiếu đề xuất', 'proposals.withdraw': 'Rút lại đơn chờ duyệt', 'po.close': 'Đóng phần PO NCC không giao đủ', 'po.approve': 'Xét duyệt PO',
   'po.send': 'Ghi nhận gửi PO', 'suppliers.save': 'Cập nhật nhà cung cấp',
   'markdown.save': 'Cập nhật Dynamic Markdown', 'promotions.save': 'Cập nhật khuyến mãi', 'crossSell.save': 'Cấu hình bán chéo',
   'members.save': 'Cập nhật hội viên', 'members.tier': 'Cập nhật hạng thẻ', 'members.voucher': 'Phát hành E-Voucher',
   'complaints.create': 'Tiếp nhận khiếu nại', 'complaints.update': 'Xử lý khiếu nại', 'complaints.approve': 'Duyệt hướng giải quyết',
-  'finance.create': 'Lập ủy nhiệm chi', 'finance.approve': 'Xét duyệt ủy nhiệm chi', 'pos.hold': 'Treo đơn', 'pos.release': 'Xử lý đơn treo',
+  'finance.create': 'Lập ủy nhiệm chi', 'finance.approve': 'Xét duyệt ủy nhiệm chi', 'finance.transfer': 'Ghi kết quả chuyển khoản UNC', 'finance.confirm': 'Ghi nhận NCC xác nhận đã nhận tiền', 'pos.hold': 'Treo đơn', 'pos.release': 'Xử lý đơn treo',
   'pos.cancel': 'Hủy giỏ hàng', 'pos.checkout': 'Thanh toán POS', 'returns.create': 'Lập phiếu đổi trả', 'returns.approve': 'Duyệt đổi trả',
   'returns.complete': 'Hoàn tất đổi trả', 'shifts.open': 'Mở ca', 'shifts.close': 'Kết ca', 'shifts.reconcile': 'Đối soát ca',
   'users.save': 'Cập nhật tài khoản', 'users.permissions': 'Thay đổi phân quyền'

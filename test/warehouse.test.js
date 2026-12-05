@@ -31,6 +31,8 @@ function freshStore(t) {
 
 test('Xuất trả theo nhà cung cấp của từng lô và vị trí còn hàng', t => {
   const data = freshStore(t);
+  // Bảng 3.18: sản phẩm nhập phải thuộc nhóm hàng NCC cung cấp, nên cho Coca cung cấp thêm nhóm sữa trong dữ liệu thử.
+  data.suppliers.find(row => row.id === 'NCC_COCA').categories.push('DM_SUATT');
   const batch = 'LOT-TEST-COCA';
   const line = { product: 'SP002', batch, location: 'KHO-A02-T1', expiry: day(15), manufactured: day(-1), quantity: 2, declared: 2, cost: 3900 };
   const receipt = { supplier: 'NCC_COCA', doc: 'GIAO-TEST-COCA', due: day(), lines: [line] };

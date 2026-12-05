@@ -312,128 +312,214 @@ screens.scales = {
   }
 };
 
+// ---- QT-06 · Nhập kho hàng hóa theo lô (use case 2.3.2.10, sơ đồ 2.12 / 3.12, giao diện 3.9 và 4.9, mẫu phiếu 1.1) ----
+// Form hiển thị ràng buộc ngay khi nhập: mỗi dòng lô có nhãn kiểm tra (đỏ: sẽ bị chặn, vàng: cần lý do, xanh: hợp lệ) và khung tổng hợp.
+// Máy chủ vẫn kiểm tra lại toàn bộ; nhãn trên form chỉ giúp nhân viên kho thấy lỗi trước khi bấm ghi nhận.
+const receiptKeys = ['product', 'batch', 'manufactured', 'expiry', 'location', 'declared', 'quantity', 'cost', 'reason'];
+const chip = (tone, text) => '<span class="check-chip ' + tone + '">' + esc(text) + '</span>';
+
+function supplierProducts(data, supplierId) {
+  const supplier = data.suppliers.find(row => row.id === supplierId);
+  return supplier ? data.products.filter(product => (supplier.categories || []).includes(product.category)) : data.products;
+}
+
+// Kiểm tra một dòng lô theo đúng thứ tự máy chủ kiểm tra; trả về danh sách nhãn và số lỗi chặn.
+function checkReceiptLine(data, line, ctx) {
+  const chips = [];
+  let errors = 0;
+  const bad = text => { errors++; chips.push(chip('bad', text)); };
+  const product = data.products.find(row => row.id === line.product);
+  if (!product) return { chips: [chip('wait', 'Chọn sản phẩm')], errors: 1 };
+  if (ctx.supplier && !(ctx.supplier.categories || []).includes(product.category)) bad(ctx.supplier.name + ' không cung cấp nhóm hàng này');
+  if (ctx.order) {
+    const ordered = ctx.order.lines.find(row => row.product === product.id);
+    if (!ordered) bad('Không có trong đơn ' + (ctx.order.poNo || ctx.order.id));
+    else {
+      const left = ordered.quantity - ordered.received - (ctx.poUsed.get(product.id) || 0);
+      if (Number(line.quantity) > left + 1e-9) bad('Vượt PO: còn lại ' + vn(Math.max(0, left)));
+      else chips.push(chip('ok', 'Theo PO còn lại ' + vn(left)));
+      ctx.poUsed.set(product.id, (ctx.poUsed.get(product.id) || 0) + (Number(line.quantity) || 0));
+      if (line.cost !== '' && Number(line.cost) !== ordered.cost) {
+        chips.push(chip(line.reason ? 'ok' : 'warn', 'Đơn giá khác giá PO ' + vn(ordered.cost) + (line.reason ? ' · đã ghi lý do' : ' → cần lý do')));
+        if (!line.reason) errors++;
+      }
+    }
+  }
+  if (!line.batch) bad('Thiếu mã lô');
+  if (line.manufactured && line.manufactured > localDay()) bad('NSX sau hôm nay');
+  if (line.manufactured && line.expiry && line.expiry <= line.manufactured) bad('EXP phải sau NSX');
+  else if (line.expiry) {
+    const left = dueDays(line.expiry);
+    if (left <= 0) bad('Đã hết hạn → lập biên bản "Hàng không đạt"');
+    else chips.push(chip(left <= 5 ? 'warn' : 'ok', 'HSD còn ' + vn(left) + ' ngày' + (left <= 5 ? ' (cận hạn)' : '')));
+  }
+  const place = data.storage.find(row => row.id === line.location);
+  if (!place) { errors++; chips.push(chip('wait', 'Chọn vị trí kho')); }
+  else {
+    const before = place.used + (ctx.placeUsed.get(place.id) || 0);
+    const after = before + (Number(line.quantity) || 0);
+    ctx.placeUsed.set(place.id, (ctx.placeUsed.get(place.id) || 0) + (Number(line.quantity) || 0));
+    if (place.product && place.product !== product.id) bad(place.id + ' dành riêng cho ' + place.product);
+    else if (after > place.capacity + 1e-9) bad(place.id + ' vượt sức chứa: còn trống ' + vn(Math.max(0, place.capacity - before)) + '/' + vn(place.capacity));
+    else chips.push(chip('ok', place.id + ' sau nhập ' + vn(after) + '/' + vn(place.capacity)));
+  }
+  const quantity = Number(line.quantity) || 0;
+  const declared = Number(line.declared) || 0;
+  if (!(quantity > 0)) bad('Thực nhận phải lớn hơn 0');
+  else if (quantity !== declared) {
+    chips.push(chip(line.reason ? 'ok' : 'warn', 'Lệch chứng từ ' + (quantity > declared ? '+' : '') + vn(quantity - declared) + (line.reason ? ' · đã ghi lý do' : ' → cần lý do')));
+    if (!line.reason) errors++;
+  } else chips.push(chip('ok', 'Khớp chứng từ'));
+  if (line.cost !== '' && quantity > 0) chips.push(chip('info', 'Thành tiền ' + currency(Math.round(quantity * Number(line.cost)))));
+  return { chips, errors };
+}
+
 function receiptForm() {
   const data = vm.data;
-  const keys = ['product', 'batch', 'manufactured', 'expiry', 'location', 'declared', 'quantity', 'cost', 'reason'];
-  const before = fields(drop('Nhà cung cấp', 'supplier', optionsOf(receiptSuppliers(data), 'Chọn nhà cung cấp')),
-    drop('Đối chiếu đơn PO', 'po', [], '', false),
-    field('Số chứng từ giao hàng', 'doc'), dateField('Hạn thanh toán', 'due', localDay(14)));
-  ask('Lập phiếu nhập kho', before + repeatBox('Chi tiết lô hàng', 'Thêm lô'), 'receipts.create', (values, form) => ({
-    ...values, lines: readRepeat(form, values, keys)
-  }), { size: 'wide-dialog', label: 'Ghi nhận nhập kho', onOpen: node => {
-    const supplier = node.querySelector('[name=supplier]');
-    const po = node.querySelector('[name=po]');
-    const order = () => data.orders.find(row => row.id === po.value);
-    const batchOf = line => data.lots.find(row => row.id === line.querySelector('[name^=batch]').value.trim().toUpperCase());
-    const updateRow = (line, preferred) => {
-      const purchase = order();
-      const batch = batchOf(line);
-      const sameSupplier = !batch || batch.supplier === supplier.value;
-      const product = line.querySelector('[name^=product]');
-      const location = line.querySelector('[name^=location]');
-      const products = supplier.value && sameSupplier ? data.products.filter(row =>
-        (!batch || batch.product === row.id) && (purchase ? purchase.lines.some(item => item.product === row.id && item.quantity > item.received) :
-          row.suppliers.includes(supplier.value))) : [];
-      const productPrompt = !supplier.value ? 'Chọn nhà cung cấp trước' : !sameSupplier ? 'Mã lô không thuộc nhà cung cấp này' :
-        products.length ? 'Chọn sản phẩm' : 'Không có sản phẩm phù hợp';
-      setChoices(product, productOptions(products, productPrompt), preferred ?? (batch?.product || product.value));
-      const positions = product.value ? data.positions.filter(row => (!row.product || row.product === product.value) &&
-        (!batch || batch.location === row.id)) : [];
-      const locationPrompt = !product.value ? 'Chọn sản phẩm trước' : positions.length ? 'Chọn vị trí kho' : 'Không có vị trí phù hợp còn sức chứa';
-      setChoices(location, optionsOf(positions, locationPrompt, row => row.id + ' · Còn chỗ ' + vn(row.free)), batch?.location || location.value);
-    };
-    const fillFromOrder = line => {
-      const product = line.querySelector('[name^=product]').value;
-      const item = order()?.lines.find(row => row.product === product && row.quantity > row.received);
-      if (!item) return;
-      line.querySelector('[name^=declared]').value = item.quantity - item.received;
-      line.querySelector('[name^=quantity]').value = item.quantity - item.received;
-      line.querySelector('[name^=cost]').value = item.cost;
-    };
-    setupRepeat(node, [], (_, index) => [
-      drop('Sản phẩm', 'product' + index, []),
-      field('Mã lô', 'batch' + index, { placeholder: 'LOT-…' }),
-      drop('Vị trí kho', 'location' + index, []),
-      dateField('Ngày sản xuất', 'manufactured' + index, localDay(-1)), dateField('Hạn sử dụng', 'expiry' + index, localDay(14)),
-      number('Lượng trên chứng từ', 'declared' + index, 1, 0, .001), number('Thực nhận', 'quantity' + index, 1, .001, .001),
-      number('Đơn giá nhập', 'cost' + index, '', 1), field('Lý do lệch / hàng không đạt', 'reason' + index, { required: false })
-    ], updateRow);
-    supplier.onchange = () => {
-      const orders = data.orders.filter(row => row.supplier === supplier.value && row.lines.some(item => item.quantity > item.received));
-      setChoices(po, optionsOf(orders, supplier.value ? 'Nhập theo chứng từ giao hàng' : 'Chọn nhà cung cấp trước', row => row.poNo || row.id));
-      node.querySelectorAll('[data-line]').forEach(line => updateRow(line));
-    };
-    po.onchange = () => {
-      const first = order()?.lines.find(row => row.quantity > row.received);
-      node.querySelectorAll('[data-line]').forEach((line, index) => {
-        updateRow(line, index === 0 && !batchOf(line) ? first?.product : undefined);
-        fillFromOrder(line);
-      });
-    };
-    node.querySelector('.repeater').addEventListener('change', ({ target }) => {
-      const line = target.closest('[data-line]');
-      if (target.name.startsWith('product')) {
-        updateRow(line);
-        fillFromOrder(line);
-      }
-      if (target.name.startsWith('batch')) {
-        const batch = batchOf(line);
-        const previous = line.querySelector('[name^=product]').value;
-        updateRow(line);
-        if (batch?.supplier === supplier.value) {
-          line.querySelector('[name^=manufactured]').value = batch.manufactured;
-          line.querySelector('[name^=expiry]').value = batch.expiry;
-          if (previous !== batch.product) fillFromOrder(line);
+  const header = fields(drop('Nhà cung cấp', 'supplier', optionsOf(data.suppliers.filter(row => row.status === 'active'), 'Chọn nhà cung cấp')),
+    drop('Đơn đặt hàng PO liên kết', 'po', optionsOf(data.orders, 'Không theo PO (nhập theo chứng từ giao hàng)',
+      row => (row.poNo || row.id) + ' · ' + lookup(data.suppliers, row.supplier) + ' · ' + statusNames[row.status]), '', false),
+    field('Số chứng từ giao hàng NCC', 'doc', { placeholder: 'Ví dụ: GH-VNM-0125' }), dateField('Hạn thanh toán', 'due', localDay(14)));
+  ask('Lập phiếu nhập kho theo lô', header + '<div id="po-panel"></div>' + repeatBox('Chi tiết lô hàng nhập', 'Thêm dòng lô hàng') +
+    '<div id="receipt-summary" class="receipt-summary"></div>', 'receipts.create',
+  (values, form) => ({ ...values, lines: readRepeat(form, values, receiptKeys) }),
+  { size: 'wide-dialog', label: 'Xác nhận nhập kho & tăng tồn', message: 'Đã nhập kho, tồn kho theo lô đã tăng.',
+    onResult: receipt => receiptDocument(receipt),
+    onOpen: node => {
+      const form = node.querySelector('form');
+      const supplierSelect = node.querySelector('[name=supplier]');
+      const poSelect = node.querySelector('[name=po]');
+      const repeater = node.querySelector('.repeater');
+      const storageOptions = () => optionsOf(data.storage.filter(row => row.status === 'active'), 'Chọn vị trí kho',
+        row => row.id + ' · trống ' + vn(Math.max(0, row.capacity - row.used)) + '/' + vn(row.capacity) + (row.product ? ' · chỉ ' + row.product : ''));
+      setupRepeat(node, [], (_, index) => [
+        drop('Sản phẩm', 'product' + index, productOptions(supplierProducts(data, supplierSelect.value))),
+        field('Mã lô (Batch No)', 'batch' + index, { placeholder: 'LOT-…' }),
+        drop('Vị trí kho', 'location' + index, storageOptions()),
+        dateField('Ngày sản xuất', 'manufactured' + index, localDay(-1)), dateField('Hạn sử dụng (EXP)', 'expiry' + index, localDay(30)),
+        number('Lượng theo chứng từ', 'declared' + index, 1, 0, .001), number('Thực nhận', 'quantity' + index, 1, .001, .001),
+        number('Đơn giá nhập', 'cost' + index, '', 1), field('Lý do chênh lệch', 'reason' + index, { required: false })
+      ]);
+      const rows = () => [...repeater.querySelectorAll('[data-line]')];
+      const setOptions = (select, choices) => {
+        const keep = select.value;
+        select.innerHTML = choices.map(([key, text]) => option(key, text, String(key) === keep)).join('');
+      };
+      const order = () => data.orders.find(row => row.id === poSelect.value);
+      const refresh = () => {
+        const current = order();
+        const supplier = data.suppliers.find(row => row.id === supplierSelect.value);
+        const ctx = { supplier, order: current, poUsed: new Map(), placeUsed: new Map() };
+        const values = Object.fromEntries(new FormData(form));
+        let lots = 0, total = 0, amount = 0, errors = 0;
+        for (const row of rows()) {
+          const line = Object.fromEntries(receiptKeys.map(key => [key, values[key + row.dataset.line] ?? '']));
+          let box = row.querySelector('.line-check');
+          if (!box) { box = document.createElement('div'); box.className = 'line-check'; row.append(box); }
+          const result = checkReceiptLine(data, line, ctx);
+          box.innerHTML = result.chips.join('');
+          errors += result.errors;
+          lots++; total += Number(line.quantity) || 0; amount += Math.round((Number(line.quantity) || 0) * (Number(line.cost) || 0));
         }
+        if (!supplier) errors++;
+        node.querySelector('#receipt-summary').innerHTML =
+          '<div><span>Số dòng lô</span><strong>' + vn(lots) + '</strong></div><div><span>Tổng thực nhận</span><strong>' + vn(total) + '</strong></div>' +
+          '<div><span>Tổng tiền nhập</span><strong>' + currency(amount) + '</strong></div>' +
+          '<div>' + (errors ? chip('bad', 'Còn ' + errors + ' điểm cần xử lý') : chip('ok', 'Sẵn sàng ghi nhận')) + '</div>';
+      };
+      const filterProducts = () => rows().forEach(row =>
+        setOptions(row.querySelector('[name^=product]'), productOptions(order() ? order().lines.map(line => data.products.find(item => item.id === line.product)).filter(Boolean)
+          : supplierProducts(data, supplierSelect.value))));
+      supplierSelect.onchange = () => {
+        if (order() && order().supplier !== supplierSelect.value) poSelect.value = '';
+        renderPoPanel(); filterProducts(); refresh();
+      };
+      // Chọn PO: khóa NCC theo đơn, tạo sẵn một dòng lô cho mỗi mặt hàng còn lại của PO (đơn giá, số lượng theo PO).
+      function renderPoPanel() {
+        const current = order();
+        node.querySelector('#po-panel').innerHTML = current ? block('Đối chiếu đơn ' + (current.poNo || current.id), 'Lượng còn lại là mức tối đa được nhập theo đơn này',
+          table(['Sản phẩm', 'Đặt', 'Đã nhận', 'Còn lại', 'Đơn giá PO'], current.lines.map(line => [nameCell(lookup(data.products, line.product), line.product),
+            vn(line.quantity), vn(line.received), vn(line.quantity - line.received), currency(line.cost)]))) : '';
       }
-    });
-    supplier.onchange();
-  } });
+      poSelect.onchange = () => {
+        const current = order();
+        renderPoPanel();
+        if (current) {
+          supplierSelect.value = current.supplier;
+          repeater.innerHTML = '';
+          const remaining = current.lines.filter(line => line.quantity - line.received > 0);
+          remaining.forEach(() => node.querySelector('[data-repeat-add]').click());
+          rows().forEach((row, index) => {
+            const line = remaining[index];
+            const at = row.dataset.line;
+            setOptions(row.querySelector('[name=product' + at + ']'), productOptions(current.lines.map(item => data.products.find(product => product.id === item.product)).filter(Boolean)));
+            row.querySelector('[name=product' + at + ']').value = line.product;
+            row.querySelector('[name=declared' + at + ']').value = line.quantity - line.received;
+            row.querySelector('[name=quantity' + at + ']').value = line.quantity - line.received;
+            row.querySelector('[name=cost' + at + ']').value = line.cost;
+          });
+        } else filterProducts();
+        refresh();
+      };
+      form.addEventListener('input', refresh);
+      form.addEventListener('change', refresh);
+      new MutationObserver(() => { filterProducts(); refresh(); }).observe(repeater, { childList: true });
+      refresh();
+    } });
+}
+
+// Phiếu nhập kho theo Mẫu 01-VT (Hình 1.1) mở rộng thông tin lô: mã lô, NSX/HSD, vị trí lưu kho.
+function receiptDocument(row) {
+  const data = vm.data;
+  if (row.incident) {
+    const incident = row.incident;
+    return docDialog('Biên bản giao hàng không đạt ' + row.id, info('Hàng không đạt không nhập kho: không tăng tồn, không ghi công nợ. ' +
+      'Nhân viên mua hàng đã được thông báo để phối hợp với nhà cung cấp.', 'warning') +
+      detailPairs([['Ngày lập', dateFmt(row.date)], ['Người lập', row.by], ['Nhà cung cấp', lookup(data.suppliers, row.supplier)], ['Chứng từ giao', row.doc],
+        ['Sản phẩm', lookup(data.products, incident.product)], ['Mã lô', incident.batch], ['Số lượng từ chối', vn(incident.quantity)],
+        ['Đầu mối NCC đã báo', incident.contact], ['Tình trạng & phương án', incident.reason]]));
+  }
+  const unit = product => data.products.find(item => item.id === product)?.unit || '—';
+  const declared = row.lines.reduce((total, line) => total + line.declared, 0);
+  const received = row.lines.reduce((total, line) => total + line.quantity, 0);
+  docDialog('Phiếu nhập kho ' + row.id, detailPairs([['Số phiếu', row.id], ['Ngày nhập', dateFmt(row.date)], ['Người giao (NCC)', lookup(data.suppliers, row.supplier)],
+    ['Theo chứng từ số', row.doc], ['Đơn đặt hàng', row.poNo || row.po || 'Không theo PO'], ['Nhập tại kho', [...new Set(row.lines.map(line => line.location))].join(', ') || '—'],
+    ['Hạn thanh toán', dateFmt(row.due)], ['Người lập phiếu', row.by || '—'], ['Tổng tiền', currency(row.total)]]) +
+    table(['STT', 'Tên hàng hóa', 'Mã số', 'ĐVT', 'Mã lô', 'NSX → HSD', 'Vị trí', 'Theo chứng từ', 'Thực nhập', 'Đơn giá', 'Thành tiền', 'Ghi chú'], [
+      ...row.lines.map((line, index) => [vn(index + 1), esc(lookup(data.products, line.product)), code(line.product), esc(unit(line.product)), code(line.batch),
+        esc(dateFmt(line.manufactured) + ' → ' + dateFmt(line.expiry)), code(line.location), vn(line.declared), vn(line.quantity), currency(line.cost),
+        currency(Math.round(line.quantity * line.cost)), esc(line.reason || '—')]),
+      ...(row.lines.length ? [['', '<strong>Cộng</strong>', '', '', '', '', '', vn(declared), vn(received), '', '<strong>' + currency(row.total) + '</strong>', '']] : [])
+    ], { empty: 'Phiếu mẫu chỉ có thông tin tổng hợp' }));
 }
 
 screens.receipts = {
   render(data, view) {
     return standardHead(view) +
       gridTable(view, data.receipts,
-        (row, i) => [code(row.id), dateCell(row.date), nameCell(lookup(data.suppliers, row.supplier)), esc(row.doc),
-          moneyCell(row.total), pill(row.status), rowButton('Xem phiếu', 'detail', i)], {
-          search: row => [row.id, row.doc, row.po, lookup(data.suppliers, row.supplier)].join(' ')
+        (row, i) => [code(row.id), dateCell(row.date), nameCell(lookup(data.suppliers, row.supplier)),
+          nameCell(row.doc, row.incident ? 'Lô ' + row.incident.batch + ' · SL ' + vn(row.incident.quantity) : row.poNo ? 'Theo ' + row.poNo : ''),
+          moneyCell(row.total), row.incident ? pill('rejected', 'Biên bản không đạt') : pill(row.status), rowButton('Xem phiếu', 'detail', i)], {
+          search: row => [row.id, row.doc, row.po, row.poNo, lookup(data.suppliers, row.supplier)].join(' ')
         });
   },
   handlers: {
     create: receiptForm,
+    // Dòng sự kiện phụ bước 2: hàng hư hỏng / quá hạn → biên bản sự cố, báo NCC; phần hàng đạt vẫn nhập với cùng số chứng từ.
     incident() {
       const data = vm.data;
-      ask('Biên bản hàng giao không đạt', fields(drop('Nhà cung cấp', 'supplier', optionsOf(receiptSuppliers(data), 'Chọn nhà cung cấp')),
-        drop('Sản phẩm bị từ chối', 'product', []), field('Số chứng từ giao', 'doc'), field('Mã lô', 'batch'),
-        number('Lượng từ chối', 'quantity', 1, .001, .001), field('Đầu mối đã thông báo', 'contact'),
-        textArea('Tình trạng và phương án xử lý', 'reason')), 'receipts.incident', values => values, { label: 'Lưu biên bản', onOpen: node => {
+      ask('Biên bản hàng giao không đạt', fields(drop('Nhà cung cấp', 'supplier', optionsOf(data.suppliers, 'Chọn nhà cung cấp')),
+          drop('Sản phẩm bị từ chối', 'product', productOptions(data.products)), field('Số chứng từ giao', 'doc'), field('Mã lô', 'batch'),
+          number('Lượng từ chối', 'quantity', 1, .001, .001), field('Đầu mối NCC đã thông báo', 'contact', { placeholder: 'Tên, số điện thoại' }),
+          textArea('Tình trạng và phương án xử lý', 'reason')), 'receipts.incident', values => values,
+      { label: 'Lưu biên bản', message: 'Đã lập biên bản và thông báo Nhân viên mua hàng.', onResult: record => receiptDocument(record),
+        onOpen: node => {
           const supplier = node.querySelector('[name=supplier]');
           const product = node.querySelector('[name=product]');
-          supplier.onchange = () => {
-            const products = data.products.filter(row => row.suppliers.includes(supplier.value) ||
-              data.orders.some(order => order.supplier === supplier.value && order.lines.some(line => line.product === row.id)));
-            setChoices(product, productOptions(products, !supplier.value ? 'Chọn nhà cung cấp trước' :
-              products.length ? 'Chọn sản phẩm' : 'Không có sản phẩm phù hợp'));
-          };
-          supplier.onchange();
+          supplier.onchange = () => { product.innerHTML = productOptions(supplierProducts(data, supplier.value)).map(([key, text]) => option(key, text, key === product.value)).join(''); };
         } });
     },
-    detail(i) {
-      const row = vm.data.receipts[i];
-      if (row.incident) {
-        const incident = row.incident;
-        return docDialog('Biên bản giao hàng không đạt ' + row.id,
-          detailPairs([['Ngày lập', dateFmt(row.date)], ['Nhà cung cấp', lookup(vm.data.suppliers, row.supplier)], ['Chứng từ giao', row.doc],
-            ['Sản phẩm', lookup(vm.data.products, incident.product)], ['Mã lô', incident.batch], ['Số lượng từ chối', vn(incident.quantity)],
-            ['Đầu mối liên hệ', incident.contact], ['Tình trạng & phương án', incident.reason]]));
-      }
-      docDialog('Phiếu nhập kho ' + row.id, detailPairs([['Nhà cung cấp', lookup(vm.data.suppliers, row.supplier)], ['Ngày nhập', dateFmt(row.date)],
-        ['Chứng từ giao', row.doc], ['Đơn đặt hàng', row.po || '—'], ['Hạn thanh toán', dateFmt(row.due)], ['Trị giá', currency(row.total)]]) +
-        table(['Lô hàng', 'Sản phẩm', 'Vị trí', 'EXP', 'Theo chứng từ', 'Thực nhận', 'Đơn giá', 'Ghi chú'], row.lines.map(line =>
-          [code(line.batch), esc(lookup(vm.data.products, line.product)), code(line.location), dateCell(line.expiry), vn(line.declared), vn(line.quantity),
-            currency(line.cost), esc(line.reason || '—')]), { empty: 'Phiếu mẫu chỉ có thông tin tổng hợp' }));
-    }
+    detail(i) { receiptDocument(vm.data.receipts[i]); }
   }
 };
 
@@ -654,12 +740,16 @@ function stockIssue(module) {
         docDialog('Chi tiết ' + row.id, detailPairs([
           ['Giá trị ước tính', currency(row.value)], ['Trạng thái', statusNames[row.status]], ['Người lập', row.by], ['Người duyệt', row.approver],
           ['Lý do', row.reason], ['Ghi chú duyệt', row.approvalNote || '—'], ['Chứng từ xuất', row.execution || '—'],
-          ...(row.supplier ? [['Nhà cung cấp', lookup(vm.data.suppliers, row.supplier)]] : [])]) + issueDetails(row));
+          ...(row.supplier ? [['Nhà cung cấp', lookup(vm.data.suppliers, row.supplier)]] : []),
+          ...(row.credits ? [['Cấn trừ công nợ NCC', currency(row.credited) + (row.credits.length ? ' · ' + row.credits.map(item => item.receipt + ' ' +
+            currency(item.value)).join(', ') : '')], ['Chưa cấn trừ (NCC hoàn tiền)', currency(row.uncredited)]] : [])]) + issueDetails(row));
       },
       approve(i) { decisionForm('Xét duyệt ' + title, module + '.approve', vm.data.rows[i].id); },
       execute(i) {
         const row = vm.data.rows[i];
-        ask('Xác nhận xuất hàng', issueDetails(row) + fields(textArea('Mã chứng từ / minh chứng bàn giao', 'reason')),
+        // Mục 4.3.14: bàn giao hàng trả NCC thì giá trị hàng trả được cấn trừ công nợ (QT-11).
+        ask('Xác nhận xuất hàng', issueDetails(row) + (isDisposal ? '' : info('Giá trị hàng trả ' + currency(row.value) + ' được cấn trừ vào công nợ ' +
+          lookup(vm.data.suppliers, row.supplier) + '.')) + fields(textArea('Mã chứng từ / minh chứng bàn giao', 'reason')),
           module + '.execute', values => ({ id: row.id, ...values }), { label: 'Xác nhận xuất' });
       }
     }

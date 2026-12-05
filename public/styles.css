@@ -283,3 +283,19 @@ dialog::backdrop{background:#192e28a0}
 @media(max-width:650px){.mobile-cart.button{display:inline-flex;position:fixed;right:14px;bottom:16px;z-index:3;box-shadow:0 4px 22px #183b3040}.mobile-cart[hidden]{display:none!important}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.001ms!important;transition-duration:.001ms!important}}
 @media print{body{background:#fff;color:#000}#app,dialog,.toast-area{display:none!important}#print-zone{display:block}#print-zone article{padding:10px}#print-zone h2{margin:8px 0 13px}#print-zone table{color:#000}#print-zone .table-scroll{overflow:visible}#print-zone .details{margin-top:12px}}
+
+/* Nhập kho theo lô: nhãn kiểm tra ràng buộc từng dòng và khung tổng hợp (QT-06). */
+.receipt-rules ul{margin:5px 0 0;padding-left:18px}
+.receipt-rules li{margin:2px 0}
+.repeater>.repeat-row>.line-check{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:6px;padding-top:2px}
+.check-chip{display:inline-flex;align-items:center;border-radius:20px;padding:3px 9px;font-size:.74rem;font-weight:650;line-height:1.25;background:#eef2f0;color:#52685d}
+.check-chip.ok{background:#e5f5eb;color:#1a714e}
+.check-chip.warn{background:#fff2da;color:#8a581a}
+.check-chip.bad{background:#faeae7;color:#a04136}
+.check-chip.info{background:#e9f1fb;color:#305f9b}
+.receipt-summary{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;align-items:center;margin-top:12px;padding:11px 12px;border:1px solid var(--line);border-radius:9px;background:#f7faf8}
+.receipt-summary span{display:block;font-size:.75rem;color:#5d7266}
+.receipt-summary strong{font-size:1rem}
+@media (max-width:700px){.receipt-summary{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.unc-caption{margin:14px 0 -4px;font-size:.8rem;font-weight:650;color:#52685d}
+.receipt-summary .unc-state{grid-column:1/-1}
