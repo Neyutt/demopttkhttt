@@ -1,4 +1,4 @@
-const cacheName = 'greenmart-shell-v2';
+const cacheName = 'greenmart-shell-v3';
 const shell = ['/', '/styles.css', '/app.js', '/screens.js', '/workflows.js', '/pos.js'];
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(cacheName).then(cache => cache.addAll(shell)).then(() => self.skipWaiting()));
