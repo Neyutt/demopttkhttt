@@ -159,8 +159,9 @@ const views = {
   disposal: data => ({ rows: data.disposal, lots: data.lots, products: productInfo(data) }),
   supplierReturns: data => ({ rows: data.supplierReturns, lots: data.lots, products: productInfo(data), suppliers: shortSuppliers(data) }),
   suppliers: data => ({ rows: data.suppliers, categories: data.categories.map(({ id, name }) => ({ id, name })) }),
+  // Màn hình đề xuất cần thêm nhóm hàng của từng NCC để lọc "Tính đề xuất ngay"; không đổi shortSuppliers dùng chung.
   proposals: data => ({ rows: data.proposals, predictions: predictions(data), missing: missingData(data), manualItems: manualItems(data), products: productInfo(data),
-    suppliers: shortSuppliers(data), categories: data.categories.filter(active).map(({ id, name }) => ({ id, name })), defaultVatPercent: DEFAULT_VAT_PERCENT }),
+    suppliers: shortSuppliers(data).map(row => ({ ...row, categories: data.suppliers.find(item => item.id === row.id).categories || [] })), categories: data.categories.filter(active).map(({ id, name }) => ({ id, name })), defaultVatPercent: DEFAULT_VAT_PERCENT }),
   // Đặc tả QT-10: danh sách chờ duyệt sắp xếp theo thời gian gửi duyệt (cũ trước).
   po: data => ({ rows: [...data.purchaseOrders].sort((a, b) => String(a.submittedAt || a.date).localeCompare(String(b.submittedAt || b.date))),
     products: productInfo(data), suppliers: shortSuppliers(data),
@@ -419,8 +420,12 @@ register('receipts.create', 'receipts.create', (data, args, user) => {
   });
   if (po) po.status = po.lines.every(row => row.received === row.quantity) ? 'done' : 'partial';
   const total = Math.round(sum(lines, row => row.cost * row.quantity));
+  // Ràng buộc CSDL NhaCungCap: congNoHienTai <= hanMucCongNo. Nhập kho làm tăng công nợ nên không được vượt hạn mức.
+  check(supplier.debt + total <= supplier.limit, 'Phiếu nhập làm công nợ ' + supplier.name + ' vượt hạn mức ' +
+    supplier.limit + ' ₫. Hãy thanh toán bớt công nợ hoặc điều chỉnh hạn mức trước khi nhập.');
   supplier.debt += total;
-  return post(data.receipts, 'PN', { supplier: supplier.id, po: po?.id || '', doc, due, lines, total, paid: 0, status: 'done', by: user.id });
+  // poNo: số PO chính thức để nhân viên kho đối chiếu với chứng từ NCC (phiếu cũ không có trường này thì hiển thị mã đơn).
+  return post(data.receipts, 'PN', { supplier: supplier.id, po: po?.id || '', poNo: po?.poNo || '', doc, due, lines, total, paid: 0, status: 'done', by: user.id });
 });
 
 register('receipts.incident', 'receipts.create', (data, args, user) => {
@@ -431,8 +436,13 @@ register('receipts.incident', 'receipts.create', (data, args, user) => {
     product: product.id, batch: str(args.batch, 'Mã lô', true, 48), quantity: amount(args.quantity, 'Số lượng từ chối'),
     reason: str(args.reason, 'Tình trạng và phương án xử lý'), contact: str(args.contact, 'Đầu mối thông báo NCC')
   };
-  return post(data.receipts, 'BB-NH', { supplier: supplier.id, doc, due: day(), total: 0, paid: 0, status: 'rejected',
+  const record = post(data.receipts, 'BB-NH', { supplier: supplier.id, doc, due: day(), total: 0, paid: 0, status: 'rejected',
     lines: [], incident, by: user.id });
+  // Đặc tả 2.3.2.10 (dòng phụ bước 2): hàng không đạt thì lập biên bản và thông báo NCC để phối hợp xử lý. Hệ thống chưa có
+  // kênh gửi NCC: ghi đầu mối NCC đã được báo và thông báo nội bộ cho NV mua hàng (người làm việc với NCC theo QT-10).
+  notify(data, 'buyer', 'Hàng không đạt từ ' + supplier.name + ': ' + product.name + ', lô ' + incident.batch + ', SL ' +
+    incident.quantity + '. Liên hệ ' + incident.contact + ' để phối hợp xử lý.', record.id);
+  return record;
 });
 
 register('fefo.generate', 'fefo.pick', (data, args, user) => {
@@ -585,6 +595,12 @@ function writeDrafts(data, groups, user) {
 
 // Tính đề xuất Smart ROP. Trả về cả SKU được tạo mới lẫn SKU không đủ điều kiện kèm lý do, để thấy rõ ràng buộc của luồng.
 register('proposals.generate', 'proposals.write', (data, args, user) => {
+  // Ràng buộc nhà cung cấp – nhóm hàng: không cho lọc theo cặp mà NCC không cung cấp.
+  if (args.supplier && args.category) {
+    const picked = find(data.suppliers, args.supplier, 'Nhà cung cấp');
+    check((picked.categories || []).includes(args.category),
+      picked.name + ' không cung cấp nhóm hàng đã chọn. Hãy chọn nhóm hàng thuộc nhà cung cấp này.');
+  }
   const categoryOf = product => data.products.find(row => row.id === product)?.category;
   const groups = new Map();
   const skipped = [];
@@ -605,9 +621,15 @@ register('proposals.generate', 'proposals.write', (data, args, user) => {
   }
   const { ids, created } = writeDrafts(data, groups, user);
   if (ids.length) notify(data, 'buyer', 'Có ' + ids.length + ' phiếu đề xuất Smart ROP mới ở trạng thái Nháp: ' + ids.join(', ') + '.', ids.join(', '));
+  // Đặc tả 2.3.2.11 (dòng phụ): SKU chưa gán NCC hoặc thiếu Lead Time thì đưa vào danh sách "Thiếu dữ liệu"
+  // và cảnh báo Nhân viên mua hàng cập nhật hồ sơ.
+  const missing = missingData(data);
+  if (missing.length) notify(data, 'buyer', 'Thiếu dữ liệu, chưa tính ROP cho ' + missing.length + ' SKU: ' +
+    missing.map(row => row.product + ' (' + row.reason + ')').join('; ') + '. Hãy cập nhật hồ sơ nhà cung cấp hoặc sản phẩm.',
+  missing.map(row => row.product).join(', '));
   const message = ids.length ? '' : args.scheduled ? 'Không phát sinh đề xuất mua hàng' : 'Chưa có SKU mới đủ điều kiện tạo đề xuất.';
   return { id: ids.join(', '), count: ids.length, lines: created.length, created, skipped,
-    missing: missingData(data).map(row => row.product), message };
+    missing: missing.map(row => row.product), message };
 });
 
 // Sản phẩm người mua hàng được lập tay: đang hoạt động, có NCC đủ điều kiện và nằm trong nhóm hàng NCC khai báo.
@@ -707,7 +729,9 @@ register('po.approve', 'po.approve', (data, args, user) => {
     row.lines = kept;
     if (removed.length) row.removedLines = [...(row.removedLines || []), ...removed];
   }
-  Object.assign(row, orderTotal(row.lines, row.vatPercent ?? 0, row.shipping ?? 0));
+  // Đơn cũ chưa ghi VAT được tính theo mức VAT mặc định, để tổng tiền không đổi âm thầm khi duyệt.
+  Object.assign(row, { vatPercent: row.vatPercent ?? DEFAULT_VAT_PERCENT, shipping: row.shipping ?? 0 },
+    orderTotal(row.lines, row.vatPercent ?? DEFAULT_VAT_PERCENT, row.shipping ?? 0));
   check(decision !== 'approved' || (active(supplier) && supplier.debt + row.total <= supplier.limit),
     'Tổng giá trị vượt hạn mức công nợ của nhà cung cấp hoặc nhà cung cấp đang ngừng hoạt động.');
   const approving = decision === 'approved';
@@ -895,7 +919,9 @@ register('finance.create', 'finance.create', (data, args, user) => {
     check(receipt.supplier === supplier.id && receipt.total > receipt.paid, 'Phiếu nhập không có dư nợ tại nhà cung cấp này.');
     // Đặc tả QT-11 bước 4: chỉ chọn các hóa đơn nhập đã đến hạn thanh toán.
     check(receipt.due <= day(), 'Phiếu nhập ' + receipt.id + ' chưa đến hạn thanh toán.');
-    check(!data.payments.some(row => row.status === 'pending' && row.lines.some(item => item.receipt === receipt.id)), 'Phiếu nhập đã có lệnh chi chờ duyệt.');
+    // Đặc tả 2.3.2.19 (rẽ nhánh từ bước 4): dùng đúng câu cảnh báo trong đặc tả.
+    check(!data.payments.some(row => row.status === 'pending' && row.lines.some(item => item.receipt === receipt.id)),
+      'Hóa đơn đã tồn tại trong lệnh chi khác, không thể chọn trùng: phiếu nhập ' + receipt.id + ' đã có lệnh chi chờ duyệt.');
     return { receipt: receipt.id, value: Math.round(num(line.value, 'Số tiền chi', 1, receipt.total - receipt.paid)) };
   });
   check(new Set(lines.map(line => line.receipt)).size === lines.length, 'Phiếu nhập bị chọn trùng.');

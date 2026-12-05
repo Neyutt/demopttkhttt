@@ -49,10 +49,18 @@ screens.proposals = {
           row.pendingOrder ? pill('pending', 'Đã có ' + row.pendingOrder + ' chờ duyệt') : row.suggested ? pill('pending', vn(row.suggested)) : '—'])));
   },
   handlers: {
-    generate: () => ask('Tính đề xuất Smart ROP', info('Tính lại ROP và tạo phiếu theo từng nhà cung cấp đủ điều kiện. Có thể giới hạn theo nhà cung cấp hoặc nhóm hàng.') +
+    generate: () => ask('Tính đề xuất Smart ROP', info('Tính lại ROP và tạo phiếu theo từng nhà cung cấp đủ điều kiện. Chọn nhà cung cấp thì chỉ hiện nhóm hàng nhà cung cấp đó cung cấp.') +
       fields(drop('Nhà cung cấp', 'supplier', optionsOf(vm.data.suppliers, 'Tất cả nhà cung cấp'), '', false),
-        drop('Nhóm hàng', 'category', optionsOf(vm.data.categories, 'Tất cả nhóm hàng'), '', false)),
-      'proposals.generate', values => ({ supplier: values.supplier, category: values.category }), { label: 'Tính và tạo phiếu', onResult: showRopReport }),
+        drop('Nhóm hàng', 'category', categoryChoices(''), '', false)),
+      'proposals.generate', values => ({ supplier: values.supplier, category: values.category }), {
+        label: 'Tính và tạo phiếu', onResult: showRopReport,
+        onOpen: dialog => {
+          const supplier = dialog.querySelector('select[name=supplier]');
+          const category = dialog.querySelector('select[name=category]');
+          supplier.onchange = () => {
+            category.innerHTML = categoryChoices(supplier.value).map(([key, text]) => option(key, text, key === '')).join('');
+          };
+        } }),
     manual: () => manualForm(),
     detail(i) {
       const row = vm.data.rows[i];
@@ -76,6 +84,16 @@ screens.proposals = {
     }
   }
 };
+
+// Nhóm hàng hiển thị theo nhà cung cấp đã chọn: chỉ các nhóm NCC đó được khai báo cung cấp.
+// Chưa chọn NCC thì hiện hợp của các NCC đang hoạt động.
+function categoryChoices(supplierId) {
+  const suppliers = vm.data.suppliers || [];
+  const allowed = supplierId
+    ? (suppliers.find(row => row.id === supplierId)?.categories || [])
+    : [...new Set(suppliers.filter(row => row.status === 'active').flatMap(row => row.categories || []))];
+  return optionsOf((vm.data.categories || []).filter(category => allowed.includes(category.id)), 'Tất cả nhóm hàng');
+}
 
 // Kết quả tính Smart ROP: SKU đưa vào phiếu nháp và SKU không đủ điều kiện kèm lý do (đặc tả: rõ ràng buộc của luồng).
 function showRopReport(result) {
@@ -120,7 +138,9 @@ function basisTable(lines) {
 
 screens.po = {
   render(data, view) {
-    return standardHead(view) +
+    // Đặc tả 2.3.2.12 (dòng phụ bước 2): không có đơn chờ duyệt thì báo rõ cho người duyệt.
+    const nothingPending = can('po.approve') && !data.rows.some(row => row.status === 'pending');
+    return standardHead(view) + (nothingPending ? info('Không có đơn đặt hàng chờ duyệt.') : '') +
       gridTable(view, data.rows,
         (row, i) => [code(poRef(row)), nameCell(lookup(data.suppliers, row.supplier)), dateCell(row.date), esc(row.by || '—'), vn(row.lines.length), moneyCell(row.total), pill(row.status),
           rowLinks(rowButton('Xem PO', 'detail', i), row.status === 'pending' && canBtn('po.approve', 'Xét duyệt', 'approve', i),
@@ -159,7 +179,7 @@ screens.po = {
     },
     send(i) {
       const row = vm.data.rows[i];
-      ask('Ghi nhận gửi ' + row.id, info('Mở chi tiết PO để in hoặc lưu PDF gửi nhà cung cấp. Nhập thông tin bàn giao sau khi gửi.') +
+      ask('Ghi nhận gửi ' + poRef(row), info('Mở chi tiết PO để in hoặc lưu PDF gửi nhà cung cấp. Nhập thông tin bàn giao sau khi gửi.') +
         fields(field('Kênh gửi hoặc mã xác nhận', 'reference', { placeholder: 'Ví dụ: Email đơn đặt hàng' })),
       'po.send', values => ({ id: row.id, ...values }), { label: 'Đánh dấu đã gửi' });
     }
@@ -432,7 +452,10 @@ screens.finance = {
     },
     detail(i) {
       const row = vm.data.rows[i];
-      docDialog('Ủy nhiệm chi ' + row.id, detailPairs([['Thụ hưởng', row.recipient], ['Tài khoản', row.bank], ['Ngày lập', dateFmt(row.date)],
+      // Đặc tả 2.3.2.19 bước 9–10: chỉ lệnh chi đã duyệt mới là chứng từ dùng để giao dịch ngân hàng.
+      const notice = row.status === 'approved' ? '' : info('Lệnh chi ' + (statusNames[row.status] || row.status).toLowerCase() +
+        ', chưa dùng để giao dịch ngân hàng.', 'warning');
+      docDialog('Ủy nhiệm chi ' + row.id, notice + detailPairs([['Thụ hưởng', row.recipient], ['Tài khoản', row.bank], ['Ngày lập', dateFmt(row.date)],
         ['Số tiền chi', currency(row.total)], ['Nội dung', row.note], ['Trạng thái', statusNames[row.status]], ['Người lập', row.by],
         ['Người duyệt', row.reviewer], ['Ghi chú', row.noteReview || '—']]) +
         table(['Chứng từ nhập', 'Thực chi'], row.lines.map(line => [code(line.receipt), moneyCell(line.value)])));

@@ -297,7 +297,7 @@ function receiptForm() {
   const data = vm.data;
   const keys = ['product', 'batch', 'manufactured', 'expiry', 'location', 'declared', 'quantity', 'cost', 'reason'];
   const before = fields(drop('Nhà cung cấp', 'supplier', optionsOf(data.suppliers, 'Chọn nhà cung cấp')),
-    drop('Đối chiếu đơn PO', 'po', optionsOf(data.orders, 'Nhập theo chứng từ giao hàng', row => row.id + ' · ' + lookup(data.suppliers, row.supplier)), '', false),
+    drop('Đối chiếu đơn PO', 'po', optionsOf(data.orders, 'Nhập theo chứng từ giao hàng', row => (row.poNo || row.id) + ' · ' + lookup(data.suppliers, row.supplier)), '', false),
     field('Số chứng từ giao hàng', 'doc'), dateField('Hạn thanh toán', 'due', localDay(14)));
   ask('Lập phiếu nhập kho', before + repeatBox('Chi tiết lô hàng', 'Thêm lô'), 'receipts.create', (values, form) => ({
     ...values, lines: readRepeat(form, values, keys)
@@ -356,7 +356,7 @@ screens.receipts = {
             ['Đầu mối liên hệ', incident.contact], ['Tình trạng & phương án', incident.reason]]));
       }
       docDialog('Phiếu nhập kho ' + row.id, detailPairs([['Nhà cung cấp', lookup(vm.data.suppliers, row.supplier)], ['Ngày nhập', dateFmt(row.date)],
-        ['Chứng từ giao', row.doc], ['Đơn đặt hàng', row.po || '—'], ['Hạn thanh toán', dateFmt(row.due)], ['Trị giá', currency(row.total)]]) +
+        ['Chứng từ giao', row.doc], ['Đơn đặt hàng', row.poNo || row.po || '—'], ['Hạn thanh toán', dateFmt(row.due)], ['Trị giá', currency(row.total)]]) +
         table(['Lô hàng', 'Sản phẩm', 'Vị trí', 'EXP', 'Theo chứng từ', 'Thực nhận', 'Đơn giá', 'Ghi chú'], row.lines.map(line =>
           [code(line.batch), esc(lookup(vm.data.products, line.product)), code(line.location), dateCell(line.expiry), vn(line.declared), vn(line.quantity),
             currency(line.cost), esc(line.reason || '—')]), { empty: 'Phiếu mẫu chỉ có thông tin tổng hợp' }));

@@ -198,10 +198,13 @@ function seed() {
       { id: 'PN-003', date: day(-40), due: day(-32), supplier: 'NCC_DALAT', doc: 'GH-DL001', total: 5400000, paid: 0, status: 'done', lines: [] },
       { id: 'PN-004', date: day(-11), due: day(10), supplier: 'NCC_UNILV', doc: 'GH-UL001', total: 22000000, paid: 0, status: 'done', lines: [] }
     ],
+    // Tiền PO mẫu ghi sẵn VAT 10% (tiền hàng + VAT + phí vận chuyển), cùng cách tính với gửi duyệt và duyệt PO.
     purchaseOrders: [
-      { id: 'PO-001', date: day(), due: day(2), supplier: 'NCC_VNM', status: 'pending', total: 312000,
+      { id: 'PO-001', date: day(), due: day(2), supplier: 'NCC_VNM', status: 'pending', vatPercent: 10, shipping: 0,
+        subtotal: 312000, vat: 31200, total: 343200,
         lines: [{ product: 'SP002', quantity: 80, cost: 3900, received: 0 }], by: 'nvmuahang01' },
-      { id: 'PO-002', date: day(-2), due: day(2), supplier: 'NCC_UNILV', status: 'sent', total: 1440000,
+      { id: 'PO-002', date: day(-2), due: day(2), supplier: 'NCC_UNILV', status: 'sent', vatPercent: 10, shipping: 0,
+        subtotal: 1440000, vat: 144000, total: 1584000,
         lines: [{ product: 'SP008', quantity: 60, cost: 24000, received: 0 }], by: 'nvmuahang01' }
     ],
     disposal: [{ id: 'XH-001', date: day(), lot: 'LOT-SP004-EXP', area: 'floor', quantity: 2,
@@ -227,6 +230,19 @@ function fillSupplierCategories(data) {
   return data;
 }
 
+// Đơn mua cũ chưa ghi VAT và còn chờ duyệt (hoặc bị trả về Nháp): gán VAT mặc định 10% và tính lại tiền theo cùng cách
+// với gửi duyệt, để tổng tiền khớp hạn mức công nợ và không đổi khi duyệt. Đơn đã duyệt, đã gửi, đã nhập hoặc bị từ chối
+// giữ nguyên tổng tiền đã ghi: không sửa số liệu của chứng từ đã chốt.
+function fillOrderVat(data) {
+  for (const order of data.purchaseOrders) {
+    if (order.vatPercent !== undefined || !['pending', 'draft'].includes(order.status)) continue;
+    const subtotal = Math.round(sum(order.lines, line => line.quantity * line.cost));
+    const vat = Math.round(subtotal * 10 / 100);
+    Object.assign(order, { vatPercent: 10, shipping: 0, subtotal, vat, total: subtotal + vat });
+  }
+  return data;
+}
+
 function openStore() {
   const file = process.env.QLST_DATA_FILE || path.join(__dirname, '.data', 'store.json');
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -235,7 +251,7 @@ function openStore() {
     fs.writeFileSync(temp, JSON.stringify(data, null, 2) + '\n', { mode: 0o600 });
     fs.renameSync(temp, file);
   };
-  const data = fillSupplierCategories(fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : seed());
+  const data = fillOrderVat(fillSupplierCategories(fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : seed()));
   data.notifications ||= [];
   if (!fs.existsSync(file)) save(data);
   return { data, save };
