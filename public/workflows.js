@@ -39,7 +39,8 @@ screens.proposals = {
         ['SKU', 'Tồn khả dụng', 'Đang về', 'Run-rate/ngày', 'Lead time', 'Tồn an toàn', 'ROP', 'Tồn mục tiêu', 'Quy cách / tối thiểu', 'Gợi ý đặt'],
         data.predictions.map(row => [nameCell(lookup(data.products, row.product), row.product), vn(row.stock), vn(row.incoming),
           vn(row.rate) + (row.estimated ? ' · Ước lượng' : ''), vn(row.lead) + ' ngày', vn(row.safety), vn(row.rop), vn(row.target),
-          vn(row.pack) + ' / ' + vn(row.moq), row.suggested ? pill('pending', vn(row.suggested)) : '—'])));
+          vn(row.pack) + ' / ' + vn(row.moq),
+          row.pendingOrder ? pill('pending', 'Đã có ' + row.pendingOrder + ' chờ duyệt') : row.suggested ? pill('pending', vn(row.suggested)) : '—'])));
   },
   handlers: {
     generate: () => ask('Tính đề xuất Smart ROP', info('Tính lại ROP và tạo phiếu theo từng nhà cung cấp đủ điều kiện. Có thể giới hạn theo nhà cung cấp hoặc nhóm hàng.') +
@@ -48,16 +49,19 @@ screens.proposals = {
       'proposals.generate', values => ({ supplier: values.supplier, category: values.category }), { label: 'Tính và tạo phiếu' }),
     detail(i) {
       const row = vm.data.rows[i];
-      docDialog('Đề xuất ' + row.id, poLines(row) + detailPairs([['Nhà cung cấp', lookup(vm.data.suppliers, row.supplier)],
+      docDialog('Đề xuất ' + row.id, (row.returnNote ? info('Quản lý yêu cầu chỉnh sửa: ' + row.returnNote, 'warning') : '') +
+        basisTable(row.lines) + poLines(row) + detailPairs([['Nhà cung cấp', lookup(vm.data.suppliers, row.supplier)],
         ['Tiền hàng', currency(row.subtotal ?? row.total)], ['VAT', row.vatPercent !== undefined ? vn(row.vatPercent) + '% · ' + currency(row.vat) : '—'],
         ['Phí vận chuyển', currency(row.shipping ?? 0)], ['Tổng thanh toán', currency(row.total)], ['Trạng thái', statusNames[row.status]]]));
     },
     submit(i) {
       const row = vm.data.rows[i];
       const vatDefault = row.vatPercent ?? vm.data.defaultVatPercent;
-      ask('Rà soát & trình ' + row.id, fields(number('Thuế VAT (%)', 'vatPercent', vatDefault, 0, .01),
-        number('Phí vận chuyển', 'shipping', row.shipping ?? 0, 0)) +
-        qtyLines(row.lines, { caption: line => lookup(vm.data.products, line.product) +
+      ask('Rà soát & trình ' + row.id, (row.returnNote ? info('Quản lý yêu cầu chỉnh sửa: ' + row.returnNote, 'warning') : '') +
+        info('Nhập 0 để bỏ dòng khỏi phiếu. Mọi thay đổi so với gợi ý đều bắt buộc có lý do.') +
+        fields(number('Thuế VAT (%)', 'vatPercent', vatDefault, 0, .01), number('Phí vận chuyển', 'shipping', row.shipping ?? 0, 0)) +
+        qtyLines(row.lines, { caption: line => lookup(vm.data.products, line.product) + ' · Tồn KD ' + vn(line.stock ?? 0) +
+          ' · Run-rate ' + vn(line.rate ?? 0) + (line.estimated ? ' (ước lượng)' : '') + ' · Lead ' + vn(line.lead ?? 0) + ' ngày' +
           ' · ROP ' + vn(line.rop) + ' · Gợi ý ' + vn(line.suggested) + ' · Quy cách ' + vn(line.pack || 1) + ' · Tối thiểu ' + vn(line.moq || 1),
         current: line => line.quantity }),
       'proposals.submit', values => ({ id: row.id, vatPercent: values.vatPercent, shipping: values.shipping, ...readQty(values, row.lines) }),
@@ -72,45 +76,61 @@ function poLines(row) {
       currency(line.quantity * line.cost), vn(line.received), esc(line.approvalNote || line.reason || '—')]));
 }
 
+const poRef = row => row.poNo || row.proposal || row.id;
+const supplierInfo = row => vm.data.suppliers?.find(item => item.id === row.supplier);
+
+// Căn cứ tính toán đã lưu trên từng dòng: tồn khả dụng, đang về, Run-rate, Lead time, ROP, tồn mục tiêu, gợi ý.
+function basisTable(lines) {
+  return table(['SKU', 'Tồn khả dụng', 'Đang về', 'Run-rate/ngày', 'Lead time', 'ROP', 'Tồn mục tiêu', 'Gợi ý', 'Số lượng'],
+    lines.map(line => [nameCell(lookup(vm.data.products, line.product), line.product), vn(line.stock ?? 0), vn(line.incoming ?? 0),
+      vn(line.rate ?? 0) + (line.estimated ? ' · Ước lượng' : ''), line.lead ? vn(line.lead) + ' ngày' : '—', vn(line.rop ?? 0),
+      vn(line.target ?? 0), vn(line.suggested ?? 0), vn(line.quantity)]));
+}
+
 screens.po = {
   render(data, view) {
     return standardHead(view) +
       gridTable(view, data.rows,
-        (row, i) => [code(row.id), nameCell(lookup(data.suppliers, row.supplier)), dateCell(row.due), moneyCell(row.total), pill(row.status),
+        (row, i) => [code(poRef(row)), nameCell(lookup(data.suppliers, row.supplier)), dateCell(row.date), esc(row.by || '—'), vn(row.lines.length), moneyCell(row.total), pill(row.status),
           rowLinks(rowButton('Xem PO', 'detail', i), row.status === 'pending' && canBtn('po.approve', 'Xét duyệt', 'approve', i),
-            row.status === 'approved' && canBtn('po.send', 'Ghi nhận gửi', 'send', i), row.status === 'returned' && canBtn('proposals.write', 'Trình lại', 'resubmit', i))],
-        { filter: ['pending', 'approved', 'sent', 'partial', 'done', 'returned', 'rejected'],
-          search: row => [row.id, lookup(data.suppliers, row.supplier), row.proposal].join(' ') });
+            row.status === 'approved' && canBtn('po.send', 'Ghi nhận gửi', 'send', i))],
+        { filter: ['pending', 'approved', 'sent', 'partial', 'done', 'cancelled', 'rejected'],
+          search: row => [row.id, row.poNo, lookup(data.suppliers, row.supplier), row.proposal].join(' ') });
   },
   handlers: {
     detail(i) {
       const row = vm.data.rows[i];
-      docDialog('Đơn đặt hàng ' + row.id, detailPairs([['Nhà cung cấp', lookup(vm.data.suppliers, row.supplier)], ['Ngày đặt', dateFmt(row.date)],
+      const removed = row.removedLines?.length ? info('Dòng đã bỏ khi duyệt: ' + row.removedLines.map(item => item.product + ' (' + item.reason + ')').join('; '), 'warning') : '';
+      docDialog('Đơn đặt hàng ' + poRef(row), removed + basisTable(row.lines) + detailPairs([['Số PO', row.poNo || 'Chưa cấp (chờ duyệt)'],
+        ['Phiếu đề xuất', row.proposal || '—'], ['Nhà cung cấp', lookup(vm.data.suppliers, row.supplier)], ['Lead time', supplierInfo(row) ? vn(supplierInfo(row).lead) + ' ngày' : '—'],
+        ['Hạn mức công nợ', currency(vm.data.limits.find(item => item.id === row.supplier)?.limit)], ['Công nợ hiện tại', currency(vm.data.limits.find(item => item.id === row.supplier)?.debt)], ['Ngày lập', dateFmt(row.date)],
         ['Dự kiến giao', dateFmt(row.due)], ['Trạng thái', statusNames[row.status]], ['Tiền hàng', currency(row.subtotal ?? row.total)],
         ['VAT', row.vatPercent !== undefined ? vn(row.vatPercent) + '% · ' + currency(row.vat) : '—'], ['Phí vận chuyển', currency(row.shipping ?? 0)],
-        ['Tổng thanh toán', currency(row.total)], ['Người lập', row.by],
-        ['Người duyệt', row.reviewer], ['Ghi chú', row.note || '—'], ['Chứng từ gửi', row.dispatch || '—']]) + poLines(row));
+        ['Tổng thanh toán', currency(row.total)], ['Thanh toán', row.paymentTerms || '—'], ['Giao hàng tại', row.deliveryPlace || '—'],
+        ['Người lập', row.by], ['Người duyệt', row.reviewer], ['Ghi chú', row.note || '—'], ['Chứng từ gửi', row.dispatch || '—']]) + poLines(row));
     },
     approve(i) {
       const row = vm.data.rows[i];
       const balance = vm.data.limits.find(item => item.id === row.supplier);
-      ask('Xét duyệt ' + row.id, detailPairs([['Công nợ hiện tại', currency(balance?.debt)], ['Hạn mức', currency(balance?.limit)], ['Tổng tiền', currency(row.total)]]) +
-        fields(drop('Quyết định', 'decision', [['approved', 'Phê duyệt'], ['returned', 'Trả lại để điều chỉnh'], ['rejected', 'Từ chối']]),
-          textArea('Lý do trả lại / từ chối', 'reason', '', false)) +
-        qtyLines(row.lines, { caption: line => lookup(vm.data.products, line.product), label: 'Số lượng duyệt', current: line => line.quantity }),
-      'po.approve', values => ({ id: row.id, ...values, ...readQty(values, row.lines) }), { size: 'wide-dialog' });
+      const supplier = vm.data.suppliers?.find(item => item.id === row.supplier);
+      const debtAfter = (balance?.debt ?? 0) + row.total;
+      const within = debtAfter <= (balance?.limit ?? 0);
+      ask('Xét duyệt ' + poRef(row), detailPairs([['Lead time', supplier ? vn(supplier.lead) + ' ngày' : '—'], ['Công nợ hiện tại', currency(balance?.debt)],
+          ['Hạn mức', currency(balance?.limit)], ['Tổng tiền', currency(row.total)]]) +
+        info(within ? 'Công nợ hiện tại cộng tổng tiền đơn nằm trong hạn mức.' : 'Công nợ hiện tại cộng tổng tiền đơn vượt hạn mức. Giảm số lượng, trả lại hoặc từ chối đơn.', within ? undefined : 'warning') +
+        info('Nhập số lượng 0 để xóa dòng hàng. Mọi thay đổi số lượng hoặc xóa dòng đều bắt buộc nhập lý do.') +
+        fields(drop('Quyết định', 'decision', [['approved', 'Phê duyệt'], ['returned', 'Trả lại để chỉnh sửa'], ['rejected', 'Từ chối']]),
+          textArea('Lý do / yêu cầu chỉnh sửa (bắt buộc khi trả lại hoặc từ chối)', 'reason', '', false)) +
+        qtyLines(row.lines, { caption: line => lookup(vm.data.products, line.product) + ' · Tồn KD ' + vn(line.stock ?? 0) +
+          ' · Run-rate ' + vn(line.rate ?? 0) + ' · ROP ' + vn(line.rop ?? 0) + ' · Lý do ' + (line.reason || '—'),
+          label: 'Số lượng duyệt', current: line => line.quantity }),
+      'po.approve', values => ({ id: row.id, version: row.version || 1, ...values, ...readQty(values, row.lines) }), { size: 'wide-dialog' });
     },
     send(i) {
       const row = vm.data.rows[i];
       ask('Ghi nhận gửi ' + row.id, info('Mở chi tiết PO để in hoặc lưu PDF gửi nhà cung cấp. Nhập thông tin bàn giao sau khi gửi.') +
         fields(field('Kênh gửi hoặc mã xác nhận', 'reference', { placeholder: 'Ví dụ: Email đơn đặt hàng' })),
       'po.send', values => ({ id: row.id, ...values }), { label: 'Đánh dấu đã gửi' });
-    },
-    resubmit(i) {
-      const row = vm.data.rows[i];
-      ask('Điều chỉnh và trình lại ' + row.id, (row.note ? info(row.note, 'warning') : '') +
-        qtyLines(row.lines, { caption: line => lookup(vm.data.products, line.product), current: line => line.quantity }),
-      'po.resubmit', values => ({ id: row.id, ...readQty(values, row.lines) }), { label: 'Trình lại' });
     }
   }
 };
@@ -441,7 +461,7 @@ const operationLabels = {
   'disposal.approve': 'Xét duyệt xuất hủy', 'disposal.execute': 'Xuất hủy', 'supplierReturns.create': 'Lập phiếu trả NCC',
   'supplierReturns.approve': 'Duyệt trả nhà cung cấp', 'supplierReturns.execute': 'Xuất trả nhà cung cấp',
   'proposals.generate': 'Tạo đề xuất Smart ROP', 'proposals.submit': 'Trình đơn PO', 'po.approve': 'Xét duyệt PO',
-  'po.send': 'Ghi nhận gửi PO', 'po.resubmit': 'Trình lại PO', 'suppliers.save': 'Cập nhật nhà cung cấp',
+  'po.send': 'Ghi nhận gửi PO', 'suppliers.save': 'Cập nhật nhà cung cấp',
   'markdown.save': 'Cập nhật Dynamic Markdown', 'promotions.save': 'Cập nhật khuyến mãi', 'crossSell.save': 'Cấu hình bán chéo',
   'members.save': 'Cập nhật hội viên', 'members.tier': 'Cập nhật hạng thẻ', 'members.voucher': 'Phát hành E-Voucher',
   'complaints.create': 'Tiếp nhận khiếu nại', 'complaints.update': 'Xử lý khiếu nại', 'complaints.approve': 'Duyệt hướng giải quyết',
