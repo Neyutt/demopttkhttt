@@ -40,9 +40,11 @@ const ensureStatus = (row, ...allowed) => check(allowed.includes(row.status), 'T
 const secureUsers = (users) => users.map(({ hash, ...user }) => user);
 const openShift = (data, user) => data.shifts.find(item => item.cashier === user.id && item.status === 'open');
 const relatedCategory = (data, product, target) => {
-  for (let category = product.category, depth = 0; category && depth < 3; depth++) {
-    if (category === target) return true;
-    category = data.categories.find(item => item.id === category)?.parent;
+  for (let id = product.category, depth = 0; id && depth < 3; depth++) {
+    const row = data.categories.find(item => item.id === id);
+    if (!row || !active(row)) return false;
+    if (id === target) return true;
+    id = row.parent;
   }
   return false;
 };
@@ -60,6 +62,11 @@ const tracked = (lot, area, difference) => {
 };
 const productInfo = data => data.products.map(({ id, name, emoji, category, units }) => ({ id, name, emoji, category, unit: units[0].name }));
 const shortSuppliers = data => data.suppliers.map(({ id, name, lead, status, bank }) => ({ id, name, lead, status, bank }));
+const tradedProducts = data => [...new Set([
+  ...data.invoices.flatMap(row => row.lines.map(line => line.product)),
+  ...data.receipts.flatMap(row => row.lines.map(line => line.product)),
+  ...data.counts.flatMap(row => row.lines.map(line => line.product))
+])];
 const simplePositions = data => data.positions.map(({ id, area, product, status }) => ({ id, area, product, status }));
 const simpleLots = data => data.lots.map(({ id, product, location, shelf, expiry }) => ({ id, product, location, shelf, expiry }));
 const cashierRecord = (row) => ({ ...row, lines: row.lines.map(({ cost, ...line }) => line) });
@@ -132,7 +139,7 @@ const views = {
       held: data.held.filter(row => row.cashier === user.id), crossRules: data.crossRules.filter(active), lots,
       markdowns: data.markdowns.filter(active), promotions: data.promotions.filter(active) };
   },
-  catalog: data => ({ products: data.products, categories: data.categories, suppliers: shortSuppliers(data) }),
+  catalog: data => ({ products: data.products, categories: data.categories, suppliers: shortSuppliers(data), traded: tradedProducts(data) }),
   scales: data => ({ products: data.products.filter(row => row.plu && active(row)).map(({ id, name, plu, units }) => ({ id, name, plu, units })), scale: data.scale }),
   stock: data => ({ lots: data.lots, products: productInfo(data), positions: simplePositions(data) }),
   planogram: data => ({ positions: data.positions, products: productInfo(data), lots: data.lots }),
@@ -149,7 +156,7 @@ const views = {
   supplierReturns: data => ({ rows: data.supplierReturns, lots: data.lots, products: productInfo(data), suppliers: shortSuppliers(data) }),
   suppliers: data => ({ rows: data.suppliers }),
   proposals: data => ({ rows: data.proposals, predictions: predictions(data), missing: missingData(data), products: productInfo(data),
-    suppliers: shortSuppliers(data), categories: data.categories.map(({ id, name }) => ({ id, name })), defaultVatPercent: DEFAULT_VAT_PERCENT }),
+    suppliers: shortSuppliers(data), categories: data.categories.filter(active).map(({ id, name }) => ({ id, name })), defaultVatPercent: DEFAULT_VAT_PERCENT }),
   po: data => ({ rows: data.purchaseOrders, products: productInfo(data), suppliers: shortSuppliers(data),
     limits: data.suppliers.map(({ id, debt, limit }) => ({ id, debt, limit })) }),
   markdown: data => ({ rows: data.markdowns, categories: data.categories, products: productInfo(data) }),
@@ -246,31 +253,61 @@ function register(name, permission, work) {
 
 register('catalog.category', 'catalog.write', (data, args) => {
   const parent = args.parent || '';
+  const state = status(args.status);
   let depth = 1;
   for (let ancestor = parent; ancestor;) {
     check(ancestor !== args.id && depth < 3, 'Danh mục chỉ được phép có tối đa ba cấp.');
-    ancestor = find(data.categories, ancestor, 'Danh mục cha').parent;
+    const parentRow = find(data.categories, ancestor, 'Danh mục cha');
+    check(ancestor !== parent || state === 'inactive' || active(parentRow), 'Danh mục cha đã ngừng hoạt động.');
+    ancestor = parentRow.parent;
     depth++;
   }
   const descendants = (key) => Math.max(0, ...data.categories.filter(row => row.parent === key).map(row => 1 + descendants(row.id)));
   check(!args.id || depth + descendants(args.id) <= 3, 'Danh mục con sẽ vượt quá ba cấp.');
-  return edit(data.categories, args, { name: str(args.name, 'Tên danh mục'), parent, status: status(args.status) }, 'DM');
+  const name = str(args.name, 'Tên danh mục');
+  check(!data.categories.some(row => row.id !== args.id && row.name.toLowerCase() === name.toLowerCase()), 'Tên danh mục đã tồn tại.');
+  const row = edit(data.categories, args, { name, parent, status: state }, 'DM');
+  if (state === 'inactive') {
+    const deactivateChildren = (key) => {
+      for (const child of data.categories.filter(item => item.parent === key)) {
+        child.status = 'inactive';
+        deactivateChildren(child.id);
+      }
+    };
+    deactivateChildren(row.id);
+  }
+  return row;
 });
 
 register('catalog.product', 'catalog.write', (data, args) => {
-  find(data.categories, args.category, 'Danh mục');
-  find(data.suppliers, args.supplier, 'Nhà cung cấp');
+  const category = find(data.categories, args.category, 'Danh mục');
+  const supplier = find(data.suppliers, args.supplier, 'Nhà cung cấp');
+  const existing = args.id ? find(data.products, args.id, 'Sản phẩm') : null;
+  const state = status(args.status);
+  check(active(category) || existing?.category === args.category && state === 'inactive', 'Danh mục đã ngừng hoạt động.');
+  check(active(supplier) || existing?.supplier === args.supplier && state === 'inactive', 'Nhà cung cấp đã ngừng hoạt động.');
   const plu = str(args.plu, 'PLU', false, 40);
   const units = list(args.units, 'Đơn vị').map(row => ({ name: str(row.name, 'Tên đơn vị', true, 60),
     factor: amount(row.factor, 'Hệ số', 1), barcode: str(row.barcode, 'Mã vạch', true, 40), price: money(row.price, 'Giá bán', 1) }));
   check(units[0].factor === 1, 'Đơn vị cơ sở phải có hệ số 1.');
+  check(units.slice(1).every(unit => unit.factor > 1), 'Đơn vị quy đổi phải có hệ số lớn hơn 1.');
+  check(new Set(units.map(row => row.name.toLowerCase())).size === units.length, 'Tên đơn vị tính không được trùng nhau.');
+  const factorChanged = existing && (existing.units.length !== units.length || existing.units.some((unit, index) => unit.factor !== units[index]?.factor));
+  const unitChangeReason = factorChanged && tradedProducts(data).includes(existing.id)
+    ? str(args.unitChangeReason, 'Lý do điều chỉnh hệ số quy đổi', true) : str(args.unitChangeReason, 'Lý do điều chỉnh hệ số quy đổi', false);
   check(new Set(units.map(row => row.barcode)).size === units.length &&
     !data.products.some(row => row.id !== args.id && (plu && row.plu === plu ||
       row.units.some(unit => units.some(other => other.barcode === unit.barcode)))), 'Mã vạch hoặc PLU đã tồn tại.');
-  return edit(data.products, args, { name: str(args.name, 'Tên sản phẩm'), brand: str(args.brand, 'Thương hiệu', false),
-    category: args.category, supplier: args.supplier, plu, units, status: status(args.status), safety: amount(args.safety, 'Tồn an toàn', 0),
+  const name = str(args.name, 'Tên sản phẩm');
+  const scaleDirty = Boolean(plu || existing?.plu) && (!existing || existing.plu !== plu || existing.name !== name ||
+    existing.status !== state || existing.units[0]?.name !== units[0].name || existing.units[0]?.price !== units[0].price);
+  const savedProduct = edit(data.products, args, { name, brand: str(args.brand, 'Thương hiệu', false),
+    category: args.category, supplier: args.supplier, plu, units, status: state, safety: amount(args.safety, 'Tồn an toàn', 0),
     rate: amount(args.rate, 'Tốc độ bán', 0), cost: money(args.cost, 'Giá vốn'), markdown: args.markdown === true,
-    emoji: data.products.find(row => row.id === args.id)?.emoji || '📦' }, 'SP');
+    ...(unitChangeReason ? { unitChangeReason } : {}),
+    emoji: existing?.emoji || '📦' }, 'SP');
+  if (scaleDirty && data.scale) data.scale.status = 'waiting';
+  return savedProduct;
 });
 
 register('scales.sync', 'scales.sync', (data) => {
@@ -606,7 +643,9 @@ function markdownDraft(data, args) {
   const category = args.category || '';
   check(Boolean(product) !== Boolean(category), 'Chọn một sản phẩm hoặc một danh mục.');
   if (product) find(data.products, product, 'Sản phẩm');
-  if (category) find(data.categories, category, 'Danh mục');
+  const state = status(args.status);
+  const previous = data.markdowns.find(row => row.id === args.id);
+  if (category) check(active(find(data.categories, category, 'Danh mục')) || previous?.category === category && state === 'inactive', 'Danh mục đã ngừng hoạt động.');
   const bands = list(args.bands, 'Bậc giảm').map(row => {
     const from = Math.floor(num(row.from, 'Ngày bắt đầu bậc', 1, 999));
     return { from, to: Math.floor(num(row.to, 'Ngày kết thúc bậc', from, 999)), rate: num(row.rate, 'Tỷ lệ giảm', 0.01, 100) };
@@ -616,10 +655,9 @@ function markdownDraft(data, args) {
   const start = date(args.start, 'Ngày bắt đầu');
   const end = date(args.end, 'Ngày kết thúc');
   check(start < end, 'Ngày kết thúc phải sau ngày bắt đầu.');
-  const previous = data.markdowns.find(row => row.id === args.id);
   return { name: str(args.name, 'Tên quy tắc'), product, category, start, end, bands,
     floor: money(args.floor, 'Giá sàn'), priority: select(args.priority || 'markdown', ['markdown', 'stack'], 'Ưu tiên'),
-    version: (previous?.version || 0) + 1, status: status(args.status) };
+    version: (previous?.version || 0) + 1, status: state };
 }
 
 register('markdown.preview', 'markdown.write', (data, args) => {
@@ -660,10 +698,11 @@ register('promotions.save', 'promotions.write', (data, args) => {
   check(start <= end, 'Khoảng hiệu lực không hợp lệ.');
   const category = args.category || '';
   const tier = args.tier || '';
-  if (category) find(data.categories, category, 'Danh mục');
+  const state = status(args.status);
+  const previous = data.promotions.find(row => row.id === args.id);
+  if (category) check(active(find(data.categories, category, 'Danh mục')) || previous?.category === category && state === 'inactive', 'Danh mục đã ngừng hoạt động.');
   if (tier) find(data.tiers, tier, 'Hạng thẻ');
   const gift = type === 'gift' ? find(data.products, args.gift, 'Quà tặng').id : '';
-  const previous = data.promotions.find(row => row.id === args.id);
   const used = previous?.used || 0;
   const gifted = previous?.gifted || 0;
   const budget = money(args.budget, 'Ngân sách', Math.max(1, used));

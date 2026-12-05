@@ -152,27 +152,49 @@ const plainDay = value => value?.slice(0, 10) || localDay();
 const productOptions = (products, placeholder = 'Chọn sản phẩm') => optionsOf(products, placeholder, row => row.id + ' · ' + row.name);
 
 function productForm(row) {
-  const { categories, suppliers } = vm.data;
+  const { categories, suppliers, traded } = vm.data;
+  const hasHistory = Boolean(row && traded?.includes(row.id));
   const unitKeys = ['name', 'factor', 'barcode', 'price'];
   const content = fields(field('Tên sản phẩm', 'name', { value: row?.name, full: true }), field('Thương hiệu', 'brand', { value: row?.brand, required: false }),
-    field('Mã PLU', 'plu', { value: row?.plu, required: false }), drop('Danh mục', 'category', optionsOf(categories, 'Chọn danh mục'), row?.category),
-    drop('Nhà cung cấp mặc định', 'supplier', optionsOf(suppliers, 'Chọn nhà cung cấp'), row?.supplier),
+    field('Mã PLU', 'plu', { value: row?.plu, required: false }), drop('Danh mục', 'category', optionsOf(categories.filter(item => item.status === 'active' || item.id === row?.category), 'Chọn danh mục'), row?.category),
+    drop('Nhà cung cấp mặc định', 'supplier', optionsOf(suppliers.filter(item => item.status === 'active' || item.id === row?.supplier), 'Chọn nhà cung cấp'), row?.supplier),
     number('Tồn an toàn', 'safety', row?.safety), number('Run-rate dự phòng', 'rate', row?.rate, 0, .001),
     number('Giá vốn / ĐVT cơ sở', 'cost', row?.cost), stateField(row?.status),
     field('Áp dụng Dynamic Markdown cho sản phẩm', 'markdown', { type: 'checkbox', value: row?.markdown, full: true })) +
     info('Khai báo đơn vị cơ sở với hệ số 1 ở dòng đầu. Các đơn vị lớn hơn có mã vạch và giá bán riêng.') +
-    repeatBox('Đơn vị tính và giá bán', 'Thêm đơn vị');
+    repeatBox('Đơn vị tính và giá bán', 'Thêm đơn vị') +
+    (hasHistory ? '<div id="unit-change-guard" hidden>' +
+      info('Sản phẩm đã có dữ liệu giao dịch. Việc thay đổi hệ số quy đổi sẽ ảnh hưởng đến thuật toán tính tồn kho lịch sử. Bạn có chắc chắn muốn điều chỉnh?', 'warning') +
+      fields(textArea('Lý do điều chỉnh hệ số quy đổi', 'unitChangeReason', '', false)) + '</div>' : '');
   ask(row ? 'Cập nhật sản phẩm' : 'Thêm sản phẩm', content, 'catalog.product', (values, form) => ({
     ...values, id: row?.id, markdown: values.markdown === 'on', units: readRepeat(form, values, unitKeys)
-  }), { size: 'wide-dialog', onOpen: node => setupRepeat(node, row?.units, (unit, index) => [
-    field('Tên đơn vị', 'name' + index, { value: unit.name }), number('Hệ số', 'factor' + index, unit.factor || 1, 1, .001),
-    field('Mã vạch', 'barcode' + index, { value: unit.barcode }), number('Giá bán', 'price' + index, unit.price, 1)
-  ]) });
+  }), { size: 'wide-dialog', onOpen: node => {
+    setupRepeat(node, row?.units, (unit, index) => [
+      field('Tên đơn vị', 'name' + index, { value: unit.name }), number('Hệ số', 'factor' + index, unit.factor || 1, 1, .001),
+      field('Mã vạch', 'barcode' + index, { value: unit.barcode }), number('Giá bán', 'price' + index, unit.price, 1)
+    ]);
+    if (!hasHistory) return;
+    const guard = node.querySelector('#unit-change-guard');
+    const reason = guard.querySelector('[name=unitChangeReason]');
+    const syncGuard = () => {
+      const lines = [...node.querySelectorAll('.repeater [data-line]')];
+      const changed = lines.length !== row.units.length ||
+        row.units.some((unit, index) => Number(lines[index]?.querySelector('[name^=factor]')?.value) !== unit.factor);
+      guard.hidden = !changed;
+      reason.required = changed;
+      if (!changed) reason.value = '';
+    };
+    node.querySelector('.repeater').addEventListener('input', syncGuard);
+    node.querySelector('.repeater').addEventListener('click', event => {
+      if (event.target.closest('[data-repeat-remove]')) setTimeout(syncGuard);
+    });
+    node.querySelector('[data-repeat-add]').addEventListener('click', () => setTimeout(syncGuard));
+  } });
 }
 
 function categoryForm(row) {
   ask(row ? 'Cập nhật danh mục' : 'Thêm danh mục', fields(field('Tên danh mục', 'name', { value: row?.name, full: true }),
-    drop('Danh mục cha', 'parent', optionsOf(vm.data.categories.filter(item => row?.id !== item.id), 'Danh mục gốc'), row?.parent, false),
+    drop('Danh mục cha', 'parent', optionsOf(vm.data.categories.filter(item => row?.id !== item.id && (item.status === 'active' || item.id === row?.parent)), 'Danh mục gốc'), row?.parent, false),
     stateField(row?.status)), 'catalog.category', values => ({ ...values, id: row?.id }));
 }
 
