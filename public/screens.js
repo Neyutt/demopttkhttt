@@ -140,7 +140,7 @@ screens.dashboard = {
 
 const repeatBox = (title, add) => renderTemplate('repeater', { title, add });
 
-function setupRepeat(node, rows, renderRow) {
+function setupRepeat(node, rows, renderRow, onAppend) {
   const container = node.querySelector('.repeater');
   let index = 0;
   const append = (row = {}) => {
@@ -153,6 +153,7 @@ function setupRepeat(node, rows, renderRow) {
       else toast('Cần giữ ít nhất một dòng.', 'error');
     };
     container.append(item);
+    onAppend?.(item);
   };
   (rows?.length ? rows : [{}]).forEach(append);
   node.querySelector('[data-repeat-add]').onclick = () => append();
@@ -162,6 +163,21 @@ const readRepeat = (form, values, keys) => [...form.querySelectorAll('[data-line
   Object.fromEntries(keys.map(key => [key, values[key + node.dataset.line]])));
 const plainDay = value => value?.slice(0, 10) || localDay();
 const productOptions = (products, placeholder = 'Chọn sản phẩm') => optionsOf(products, placeholder, row => row.id + ' · ' + row.name);
+
+function setChoices(select, choices, previous = select.value) {
+  select.innerHTML = choices.map(([value, label]) => option(value, label)).join('');
+  if (choices.some(([value]) => value === previous)) select.value = previous;
+}
+
+function requireWarehouseData(available) {
+  if (!available) throw new Error('Máy chủ đang chạy phiên bản cũ. Hãy khởi động lại máy chủ rồi tải lại trang.');
+}
+
+function receiptSuppliers(data) {
+  requireWarehouseData(Array.isArray(data.lots) && data.products.every(row => Array.isArray(row.suppliers)));
+  return data.suppliers.filter(supplier => supplier.status === 'active' &&
+    (data.products.some(row => row.suppliers.includes(supplier.id)) || data.orders.some(row => row.supplier === supplier.id)));
+}
 
 function productForm(row) {
   const { categories, suppliers, traded } = vm.data;
@@ -296,35 +312,79 @@ screens.scales = {
 function receiptForm() {
   const data = vm.data;
   const keys = ['product', 'batch', 'manufactured', 'expiry', 'location', 'declared', 'quantity', 'cost', 'reason'];
-  const before = fields(drop('Nhà cung cấp', 'supplier', optionsOf(data.suppliers, 'Chọn nhà cung cấp')),
-    drop('Đối chiếu đơn PO', 'po', optionsOf(data.orders, 'Nhập theo chứng từ giao hàng', row => row.id + ' · ' + lookup(data.suppliers, row.supplier)), '', false),
+  const before = fields(drop('Nhà cung cấp', 'supplier', optionsOf(receiptSuppliers(data), 'Chọn nhà cung cấp')),
+    drop('Đối chiếu đơn PO', 'po', [], '', false),
     field('Số chứng từ giao hàng', 'doc'), dateField('Hạn thanh toán', 'due', localDay(14)));
   ask('Lập phiếu nhập kho', before + repeatBox('Chi tiết lô hàng', 'Thêm lô'), 'receipts.create', (values, form) => ({
     ...values, lines: readRepeat(form, values, keys)
   }), { size: 'wide-dialog', label: 'Ghi nhận nhập kho', onOpen: node => {
+    const supplier = node.querySelector('[name=supplier]');
+    const po = node.querySelector('[name=po]');
+    const order = () => data.orders.find(row => row.id === po.value);
+    const batchOf = line => data.lots.find(row => row.id === line.querySelector('[name^=batch]').value.trim().toUpperCase());
+    const updateRow = (line, preferred) => {
+      const purchase = order();
+      const batch = batchOf(line);
+      const sameSupplier = !batch || batch.supplier === supplier.value;
+      const product = line.querySelector('[name^=product]');
+      const location = line.querySelector('[name^=location]');
+      const products = supplier.value && sameSupplier ? data.products.filter(row =>
+        (!batch || batch.product === row.id) && (purchase ? purchase.lines.some(item => item.product === row.id && item.quantity > item.received) :
+          row.suppliers.includes(supplier.value))) : [];
+      const productPrompt = !supplier.value ? 'Chọn nhà cung cấp trước' : !sameSupplier ? 'Mã lô không thuộc nhà cung cấp này' :
+        products.length ? 'Chọn sản phẩm' : 'Không có sản phẩm phù hợp';
+      setChoices(product, productOptions(products, productPrompt), preferred ?? (batch?.product || product.value));
+      const positions = product.value ? data.positions.filter(row => (!row.product || row.product === product.value) &&
+        (!batch || batch.location === row.id)) : [];
+      const locationPrompt = !product.value ? 'Chọn sản phẩm trước' : positions.length ? 'Chọn vị trí kho' : 'Không có vị trí phù hợp còn sức chứa';
+      setChoices(location, optionsOf(positions, locationPrompt, row => row.id + ' · Còn chỗ ' + vn(row.free)), batch?.location || location.value);
+    };
+    const fillFromOrder = line => {
+      const product = line.querySelector('[name^=product]').value;
+      const item = order()?.lines.find(row => row.product === product && row.quantity > row.received);
+      if (!item) return;
+      line.querySelector('[name^=declared]').value = item.quantity - item.received;
+      line.querySelector('[name^=quantity]').value = item.quantity - item.received;
+      line.querySelector('[name^=cost]').value = item.cost;
+    };
     setupRepeat(node, [], (_, index) => [
-      drop('Sản phẩm', 'product' + index, productOptions(data.products)),
+      drop('Sản phẩm', 'product' + index, []),
       field('Mã lô', 'batch' + index, { placeholder: 'LOT-…' }),
-      drop('Vị trí kho', 'location' + index, optionsOf(data.positions.filter(row => row.area === 'storage' && row.status === 'active'), 'Chọn vị trí')),
+      drop('Vị trí kho', 'location' + index, []),
       dateField('Ngày sản xuất', 'manufactured' + index, localDay(-1)), dateField('Hạn sử dụng', 'expiry' + index, localDay(14)),
       number('Lượng trên chứng từ', 'declared' + index, 1, 0, .001), number('Thực nhận', 'quantity' + index, 1, .001, .001),
       number('Đơn giá nhập', 'cost' + index, '', 1), field('Lý do lệch / hàng không đạt', 'reason' + index, { required: false })
-    ]);
-    const po = node.querySelector('[name=po]');
-    po.onchange = () => {
-      const order = data.orders.find(row => row.id === po.value);
-      if (!order) return;
-      node.querySelector('[name=supplier]').value = order.supplier;
-      const first = node.querySelector('[data-line]');
-      const item = order.lines.find(row => row.quantity > row.received);
-      if (first && item) {
-        const index = first.dataset.line;
-        first.querySelector('[name=product' + index + ']').value = item.product;
-        first.querySelector('[name=declared' + index + ']').value = item.quantity - item.received;
-        first.querySelector('[name=quantity' + index + ']').value = item.quantity - item.received;
-        first.querySelector('[name=cost' + index + ']').value = item.cost;
-      }
+    ], updateRow);
+    supplier.onchange = () => {
+      const orders = data.orders.filter(row => row.supplier === supplier.value && row.lines.some(item => item.quantity > item.received));
+      setChoices(po, optionsOf(orders, supplier.value ? 'Nhập theo chứng từ giao hàng' : 'Chọn nhà cung cấp trước', row => row.poNo || row.id));
+      node.querySelectorAll('[data-line]').forEach(line => updateRow(line));
     };
+    po.onchange = () => {
+      const first = order()?.lines.find(row => row.quantity > row.received);
+      node.querySelectorAll('[data-line]').forEach((line, index) => {
+        updateRow(line, index === 0 && !batchOf(line) ? first?.product : undefined);
+        fillFromOrder(line);
+      });
+    };
+    node.querySelector('.repeater').addEventListener('change', ({ target }) => {
+      const line = target.closest('[data-line]');
+      if (target.name.startsWith('product')) {
+        updateRow(line);
+        fillFromOrder(line);
+      }
+      if (target.name.startsWith('batch')) {
+        const batch = batchOf(line);
+        const previous = line.querySelector('[name^=product]').value;
+        updateRow(line);
+        if (batch?.supplier === supplier.value) {
+          line.querySelector('[name^=manufactured]').value = batch.manufactured;
+          line.querySelector('[name^=expiry]').value = batch.expiry;
+          if (previous !== batch.product) fillFromOrder(line);
+        }
+      }
+    });
+    supplier.onchange();
   } });
 }
 
@@ -341,10 +401,20 @@ screens.receipts = {
     create: receiptForm,
     incident() {
       const data = vm.data;
-      ask('Biên bản hàng giao không đạt', fields(drop('Nhà cung cấp', 'supplier', optionsOf(data.suppliers, 'Chọn nhà cung cấp')),
-        drop('Sản phẩm bị từ chối', 'product', productOptions(data.products)), field('Số chứng từ giao', 'doc'), field('Mã lô', 'batch'),
+      ask('Biên bản hàng giao không đạt', fields(drop('Nhà cung cấp', 'supplier', optionsOf(receiptSuppliers(data), 'Chọn nhà cung cấp')),
+        drop('Sản phẩm bị từ chối', 'product', []), field('Số chứng từ giao', 'doc'), field('Mã lô', 'batch'),
         number('Lượng từ chối', 'quantity', 1, .001, .001), field('Đầu mối đã thông báo', 'contact'),
-        textArea('Tình trạng và phương án xử lý', 'reason')), 'receipts.incident', values => values, { label: 'Lưu biên bản' });
+        textArea('Tình trạng và phương án xử lý', 'reason')), 'receipts.incident', values => values, { label: 'Lưu biên bản', onOpen: node => {
+          const supplier = node.querySelector('[name=supplier]');
+          const product = node.querySelector('[name=product]');
+          supplier.onchange = () => {
+            const products = data.products.filter(row => row.suppliers.includes(supplier.value) ||
+              data.orders.some(order => order.supplier === supplier.value && order.lines.some(line => line.product === row.id)));
+            setChoices(product, productOptions(products, !supplier.value ? 'Chọn nhà cung cấp trước' :
+              products.length ? 'Chọn sản phẩm' : 'Không có sản phẩm phù hợp'));
+          };
+          supplier.onchange();
+        } });
     },
     detail(i) {
       const row = vm.data.receipts[i];
@@ -388,8 +458,14 @@ screens.fefo = {
       ], { filter: ['pending', 'picked', 'done'] });
   },
   handlers: {
-    generate: () => confirmAction('Lập lộ trình FEFO', 'Tạo lệnh cho các kệ thiếu hàng và sắp xếp theo tọa độ kho. Mỗi SKU ưu tiên lô có EXP gần nhất.',
-      'fefo.generate', {}, { label: 'Tạo lệnh' }),
+    generate() {
+      const { needs, targets, products } = vm.data;
+      requireWarehouseData(Array.isArray(targets));
+      const choices = needs.filter(row => targets.includes(row.position)).map(row => [row.position, row.position + ' · ' + lookup(products, row.product)]);
+      if (!choices.length) return docDialog('Lập lộ trình FEFO', info('Hiện chưa có kệ thiếu hàng có thể bổ sung từ kho.'));
+      ask('Lập lộ trình FEFO', fields(drop('Kệ cần bổ sung', 'position', [['', 'Tất cả kệ có thể bổ sung'], ...choices], '', false)),
+        'fefo.generate', values => values, { label: 'Tạo lệnh' });
+    },
     detail(i) {
       const row = vm.data.rows[i];
       docDialog('Lộ trình ' + row.id, table(['Điểm lấy', 'Điểm xếp', 'Sản phẩm / lô', 'EXP', 'Yêu cầu', 'Thực lấy', 'Thực xếp'], row.lines.map(line =>
@@ -423,6 +499,7 @@ screens.counts = {
   },
   handlers: {
     create() {
+      if (!vm.data.positions.length) return docDialog('Mở đợt kiểm kê', info('Hiện chưa có vị trí đủ điều kiện để mở đợt kiểm kê.'));
       ask('Mở đợt kiểm kê', fields(drop('Vị trí kiểm kê', 'position', optionsOf(vm.data.positions, 'Chọn vị trí', row => row.id + ' · ' + fmtArea(row.area)))),
         'counts.create', values => values, { label: 'Mở đợt' });
     },
@@ -457,11 +534,20 @@ screens.counts = {
 function stockIssue(module) {
   const isDisposal = module === 'disposal';
   const title = isDisposal ? 'biên bản xuất hủy' : 'phiếu xuất trả';
+  const linesOf = row => row.lines || [row];
+  const locationOf = (line, lots) => {
+    const lot = lots.find(row => row.id === line.lot);
+    return line.position || (line.area === 'floor' ? lot?.shelf : lot?.location) || fmtArea(line.area);
+  };
+  const issueDetails = row => table(['Mã lô', 'Vị trí xuất', 'Số lượng'], linesOf(row).map(line =>
+    [code(line.lot), code(locationOf(line, vm.data.lots)), vn(line.quantity)]));
   return {
     render(data, view) {
       return standardHead(view) +
         gridTable(view, data.rows, (row, i) => [
-          code(row.id), nameCell(row.lot, lookup(data.products, lookup(data.lots, row.lot, 'product'))), esc(fmtArea(row.area)), vn(row.quantity),
+          code(row.id), nameCell(linesOf(row).map(line => line.lot).join(', '),
+            linesOf(row).map(line => lookup(data.products, lookup(data.lots, line.lot, 'product'))).join(', ')),
+          esc([...new Set(linesOf(row).map(line => locationOf(line, data.lots)))].join(', ')), vn(totalOf(linesOf(row), line => line.quantity)),
           esc(row.reason), pill(row.status), rowLinks(rowButton('Chi tiết', 'detail', i), row.status === 'pending' && canBtn(module + '.approve', 'Xét duyệt', 'approve', i),
             row.status === 'approved' && canBtn(module + '.execute', 'Xác nhận xuất', 'execute', i))
         ], { filter: ['pending', 'approved', 'rejected', 'done'] });
@@ -469,25 +555,57 @@ function stockIssue(module) {
     handlers: {
       create() {
         const { lots, products, suppliers } = vm.data;
-        const activeLots = lots.filter(row => vm.user.role === 'floor' ? row.floor > 0 : row.storage + row.floor > 0);
-        ask('Lập ' + title, fields(drop('Mã lô', 'lot', optionsOf(activeLots, 'Chọn lô hàng', row => row.id + ' · ' + lookup(products, row.product) +
-          ' · EXP ' + dateFmt(row.expiry))),
-        drop('Phân vùng xuất', 'area', vm.user.role === 'floor' ? [['floor', areaName.floor]] : Object.entries(areaName)),
-        number('Lượng xuất', 'quantity', 1, .001, .001),
-        ...(isDisposal ? [] : [drop('Nhà cung cấp nhận', 'supplier', optionsOf(suppliers, 'Chọn nhà cung cấp'))]),
-        textArea('Lý do', 'reason')), module + '.create', values => values, { label: 'Trình duyệt' });
+        requireWarehouseData(lots.every(row => Array.isArray(row.sources)));
+        const availableLots = lots.filter(row => row.sources.length);
+        const supplierOptions = (suppliers || []).filter(row => availableLots.some(lot => lot.supplier === row.id));
+        ask('Lập ' + title, fields(
+          ...(isDisposal ? [] : [drop('Nhà cung cấp nhận', 'supplier', optionsOf(supplierOptions,
+            supplierOptions.length ? 'Chọn nhà cung cấp' : 'Không có nhà cung cấp có lô để trả'))]),
+          drop('Mã lô', 'lot', []), drop('Vị trí xuất', 'area', []), number('Lượng xuất', 'quantity', 1, .001, .001),
+          textArea('Lý do', 'reason')), module + '.create', values => ({ ...values,
+          position: availableLots.find(row => row.id === values.lot)?.sources.find(source => source.area === values.area)?.position
+        }), { label: 'Trình duyệt', onOpen: node => {
+          const supplier = node.querySelector('[name=supplier]');
+          const lot = node.querySelector('[name=lot]');
+          const area = node.querySelector('[name=area]');
+          const quantity = node.querySelector('[name=quantity]');
+          const sources = () => availableLots.find(row => row.id === lot.value)?.sources || [];
+          area.onchange = () => {
+            const source = sources().find(row => row.area === area.value);
+            if (source) {
+              quantity.max = source.available;
+              if (Number(quantity.value) > source.available) quantity.value = source.available;
+            } else {
+              quantity.removeAttribute('max');
+            }
+          };
+          lot.onchange = () => {
+            const choices = sources().map(row => [row.area, row.position + ' · ' + fmtArea(row.area) + ' · Còn ' + vn(row.available)]);
+            setChoices(area, choices.length === 1 ? choices : [['', lot.value ? 'Chọn vị trí xuất' : 'Chọn lô hàng trước'], ...choices], '');
+            area.onchange();
+          };
+          const updateLots = () => {
+            const eligible = isDisposal ? availableLots : availableLots.filter(row => row.supplier === supplier.value);
+            const prompt = supplier && !supplier.value ? 'Chọn nhà cung cấp trước' : eligible.length ? 'Chọn lô hàng' : 'Không có lô có thể xuất';
+            setChoices(lot, optionsOf(eligible, prompt, row => row.id + ' · ' + lookup(products, row.product) + ' · EXP ' + dateFmt(row.expiry)));
+            lot.onchange();
+          };
+          if (supplier) supplier.onchange = updateLots;
+          updateLots();
+        } });
       },
       detail(i) {
         const row = vm.data.rows[i];
-        docDialog('Chi tiết ' + row.id, detailPairs([['Mã lô', row.lot], ['Vị trí', fmtArea(row.area)], ['Số lượng', vn(row.quantity)],
+        docDialog('Chi tiết ' + row.id, detailPairs([
           ['Giá trị ước tính', currency(row.value)], ['Trạng thái', statusNames[row.status]], ['Người lập', row.by], ['Người duyệt', row.approver],
           ['Lý do', row.reason], ['Ghi chú duyệt', row.approvalNote || '—'], ['Chứng từ xuất', row.execution || '—'],
-          ...(row.supplier ? [['Nhà cung cấp', lookup(vm.data.suppliers, row.supplier)]] : [])]));
+          ...(row.supplier ? [['Nhà cung cấp', lookup(vm.data.suppliers, row.supplier)]] : [])]) + issueDetails(row));
       },
       approve(i) { decisionForm('Xét duyệt ' + title, module + '.approve', vm.data.rows[i].id); },
       execute(i) {
-        confirmAction('Xác nhận xuất hàng', 'Khi xác nhận, số lượng thực xuất sẽ được trừ khỏi tồn của lô đã duyệt.', module + '.execute',
-          { id: vm.data.rows[i].id }, { reason: 'Mã chứng từ / minh chứng bàn giao', label: 'Xác nhận xuất' });
+        const row = vm.data.rows[i];
+        ask('Xác nhận xuất hàng', issueDetails(row) + fields(textArea('Mã chứng từ / minh chứng bàn giao', 'reason')),
+          module + '.execute', values => ({ id: row.id, ...values }), { label: 'Xác nhận xuất' });
       }
     }
   };

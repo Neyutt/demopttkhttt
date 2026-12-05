@@ -82,6 +82,72 @@ function heldReservations(data) {
   }
   return reserved;
 }
+
+const stockAreas = ['storage', 'floor'];
+const lotPosition = (lot, area) => area === 'floor' ? lot.shelf : lot.location;
+const issueLines = row => row.lines || [row];
+const issueKey = (lot, area) => lot + '/' + area;
+
+function supplierLinks(data) {
+  const defaults = new Map(data.products.map(row => [row.id, row.supplier]));
+  const products = new Map(data.products.map(row => [row.id, new Set(row.supplier ? [row.supplier] : [])]));
+  const batchSources = new Map();
+  const lots = new Map(data.lots.map(row => [row.id, row]));
+  for (const receipt of data.receipts.filter(row => row.status === 'done' && row.supplier)) {
+    for (const line of receipt.lines.filter(row => row.quantity > 0)) {
+      products.get(line.product)?.add(receipt.supplier);
+      if (lots.get(line.batch)?.product !== line.product) continue;
+      const sources = batchSources.get(line.batch) || new Set();
+      sources.add(receipt.supplier);
+      batchSources.set(line.batch, sources);
+    }
+  }
+  return { products, lots: new Map(data.lots.map(lot => {
+    const sources = batchSources.get(lot.id);
+    const supplier = sources ? (sources.size === 1 ? sources.values().next().value : '') : defaults.get(lot.product);
+    return [lot.id, lot.supplier || supplier || ''];
+  })) };
+}
+
+function issueReservations(data, exclude) {
+  const held = heldReservations(data);
+  const outgoing = new Map();
+  for (const row of [...data.disposal, ...data.supplierReturns]) {
+    if (row.id === exclude || !['pending', 'approved'].includes(row.status)) continue;
+    for (const line of issueLines(row)) {
+      const key = issueKey(line.lot, line.area);
+      outgoing.set(key, qty((outgoing.get(key) || 0) + line.quantity));
+    }
+  }
+  return { held, outgoing };
+}
+
+function stockForIssue(lot, area, { held, outgoing }) {
+  return qty(lot[area] - (outgoing.get(issueKey(lot.id, area)) || 0) - (area === 'floor' ? held.get(lot.id) || 0 : 0));
+}
+
+function issuePosition(data, lot, area) {
+  const id = lotPosition(lot, area);
+  return data.positions.find(row => row.id === id && row.area === area)?.id;
+}
+
+function issueLots(data, user, suppliers) {
+  const reserved = issueReservations(data);
+  const areas = user?.role === 'floor' ? ['floor'] : stockAreas;
+  return data.lots.map(lot => {
+    const sources = areas.flatMap(area => {
+      const position = issuePosition(data, lot, area);
+      const available = stockForIssue(lot, area, reserved);
+      return position && available > 0 ? [{ area, position, available }] : [];
+    });
+    return { ...lot, ...(suppliers ? { supplier: suppliers.get(lot.id) } : {}), sources };
+  });
+}
+
+const storageOccupied = (data, position) => sum(data.lots.filter(row => row.location === position), row => row.storage);
+const canOpenCount = (data, position) => active(position) && !data.counts.some(row => row.position === position.id &&
+  ['open', 'pending', 'recount', 'awaitingApproval'].includes(row.status));
+const lotsAt = (data, position) => data.lots.filter(lot => lotPosition(lot, position.area) === position.id);
 const posProducts = (data, lots) => data.products.filter(active).map(({ cost, supplier, safety, rate, ...product }) => ({
   ...product, available: qty(sum(lots.filter(row => row.product === product.id && daysLeft(row.expiry) > 0), row => row.floor))
 }));
@@ -147,17 +213,28 @@ const views = {
   scales: data => ({ products: data.products.filter(row => row.plu && active(row)).map(({ id, name, plu, units }) => ({ id, name, plu, units })), scale: data.scale }),
   stock: data => ({ lots: data.lots, products: productInfo(data), positions: simplePositions(data) }),
   planogram: data => ({ positions: data.positions, products: productInfo(data), lots: data.lots }),
-  receipts: data => ({ receipts: data.receipts, products: productInfo(data), suppliers: shortSuppliers(data),
-    positions: simplePositions(data), orders: data.purchaseOrders.filter(row => ['sent', 'partial'].includes(row.status)) }),
-  fefo: data => ({ rows: data.transfers, products: productInfo(data), positions: simplePositions(data), needs: shelfNeeds(data) }),
+  receipts(data) {
+    const links = supplierLinks(data);
+    const positions = data.positions.filter(row => row.area === 'storage' && active(row)).map(({ id, product, area, status, capacity }) => ({
+      id, product, area, status, free: qty(capacity - storageOccupied(data, id))
+    })).filter(row => row.free > 0);
+    return { receipts: data.receipts, suppliers: shortSuppliers(data), positions,
+      products: productInfo(data).map(row => ({ ...row, suppliers: [...links.products.get(row.id)] })),
+      lots: data.lots.map(({ id, product, location, expiry, manufactured }) => ({ id, product, location, expiry, manufactured, supplier: links.lots.get(id) })),
+      orders: data.purchaseOrders.filter(row => ['sent', 'partial'].includes(row.status)) };
+  },
+  fefo: data => ({ rows: data.transfers, products: productInfo(data), positions: simplePositions(data), needs: shelfNeeds(data),
+    targets: [...new Set(fefoPlan(data).map(row => row.target))] }),
   counts(data, user) {
     const reviewer = data.permissions[user.role].includes('counts.review');
     return { rows: data.counts.map(row => ({ ...row, lines: row.lines.map(({ book, version, ...line }) =>
       reviewer && !['open', 'recount'].includes(row.status) ? { ...line, book } : line) })),
-    products: productInfo(data), lots: simpleLots(data), positions: simplePositions(data) };
+    products: productInfo(data), lots: simpleLots(data), positions: simplePositions(data).filter(position =>
+      canOpenCount(data, position) && lotsAt(data, position).some(lot => lot[position.area] > 0)) };
   },
-  disposal: data => ({ rows: data.disposal, lots: data.lots, products: productInfo(data) }),
-  supplierReturns: data => ({ rows: data.supplierReturns, lots: data.lots, products: productInfo(data), suppliers: shortSuppliers(data) }),
+  disposal: (data, user) => ({ rows: data.disposal, lots: issueLots(data, user), products: productInfo(data) }),
+  supplierReturns: (data, user) => ({ rows: data.supplierReturns, lots: issueLots(data, user, supplierLinks(data).lots),
+    products: productInfo(data), suppliers: shortSuppliers(data) }),
   suppliers: data => ({ rows: data.suppliers, categories: data.categories.map(({ id, name }) => ({ id, name })) }),
   proposals: data => ({ rows: data.proposals, predictions: predictions(data), missing: missingData(data), manualItems: manualItems(data), products: productInfo(data),
     suppliers: shortSuppliers(data), categories: data.categories.filter(active).map(({ id, name }) => ({ id, name })), defaultVatPercent: DEFAULT_VAT_PERCENT }),
@@ -187,7 +264,8 @@ const views = {
 function shelfNeeds(data) {
   return data.positions.filter(row => row.area === 'floor' && row.product && active(row)).map(row => ({
     position: row.id, product: row.product, current: qty(sum(data.lots.filter(lot => lot.shelf === row.id && daysLeft(lot.expiry) > 0), lot => lot.floor)),
-    min: row.min, max: row.max
+    occupied: qty(sum(data.lots.filter(lot => lot.shelf === row.id), lot => lot.floor)),
+    min: row.min, max: row.max, capacity: row.capacity
   })).filter(row => row.current <= row.min);
 }
 
@@ -198,8 +276,8 @@ const DEFAULT_VAT_PERCENT = 10;
 
 const supplierOf = (data, product) => data.suppliers.find(row => row.id === product.supplier && active(row));
 // Chỉ trừ phiếu xuất hủy của lô còn hạn: lô hết hạn đã bị loại khỏi tồn khả dụng từ trước.
-const pendingDisposal = (data, product) => sum(data.disposal.filter(row => row.status === 'pending' &&
-  data.lots.some(lot => lot.id === row.lot && lot.product === product && daysLeft(lot.expiry) > 0)), row => row.quantity);
+const pendingDisposal = (data, product) => sum(data.disposal.filter(row => row.status === 'pending').flatMap(issueLines)
+  .filter(line => data.lots.some(lot => lot.id === line.lot && lot.product === product && daysLeft(lot.expiry) > 0)), line => line.quantity);
 const orderTotal = (lines, vatPercent, shipping) => {
   const subtotal = Math.round(sum(lines, line => line.quantity * line.cost));
   const vat = Math.round(subtotal * vatPercent / 100);
@@ -317,6 +395,12 @@ register('catalog.product', 'catalog.write', (data, args) => {
   const name = str(args.name, 'Tên sản phẩm');
   const scaleDirty = Boolean(plu || existing?.plu) && (!existing || existing.plu !== plu || existing.name !== name ||
     existing.status !== state || existing.units[0]?.name !== units[0].name || existing.units[0]?.price !== units[0].price);
+  if (existing && existing.supplier !== args.supplier) {
+    const { lots } = supplierLinks(data);
+    for (const lot of data.lots.filter(row => row.product === existing.id && !row.supplier)) {
+      if (lots.get(lot.id)) lot.supplier = lots.get(lot.id);
+    }
+  }
   const savedProduct = edit(data.products, args, { name, brand: str(args.brand, 'Thương hiệu', false),
     category: args.category, supplier: args.supplier, plu, units, status: state, safety: amount(args.safety, 'Tồn an toàn', 0),
     rate: amount(args.rate, 'Tốc độ bán', 0), cost: money(args.cost, 'Giá vốn'), markdown: args.markdown === true,
@@ -391,6 +475,7 @@ register('receipts.create', 'receipts.create', (data, args, user) => {
     ensureStatus(po, 'sent', 'partial');
     check(po.supplier === supplier.id, 'Đơn đặt hàng thuộc nhà cung cấp khác.');
   }
+  const { lots: suppliersByLot } = supplierLinks(data);
   const lines = list(args.lines, 'Chi tiết nhập').map(line => {
     const product = find(data.products, line.product, 'Sản phẩm');
     const place = find(data.positions, line.location, 'Vị trí lưu trữ');
@@ -403,7 +488,7 @@ register('receipts.create', 'receipts.create', (data, args, user) => {
     const cost = money(line.cost, 'Đơn giá nhập', 1);
     const reason = str(line.reason, 'Lý do chênh lệch', quantity !== declared);
     check(expiry > day() && manufactured <= day() && manufactured < expiry, 'Lô quá hạn hoặc sai ngày sản xuất.');
-    const occupied = sum(data.lots.filter(row => row.location === place.id), row => row.storage);
+    const occupied = storageOccupied(data, place.id);
     check(qty(occupied + quantity) <= place.capacity, 'Lượng nhập vượt sức chứa vị trí ' + place.id + '.');
     if (po) {
       const ordered = po.lines.find(row => row.product === product.id);
@@ -413,8 +498,14 @@ register('receipts.create', 'receipts.create', (data, args, user) => {
     const existing = data.lots.find(row => row.id === batch);
     check(!existing || (existing.product === product.id && existing.location === place.id && existing.expiry === expiry &&
       existing.manufactured === manufactured), 'Mã lô đã tồn tại với thông tin khác.');
-    if (existing) tracked(existing, 'storage', quantity);
-    else data.lots.push({ id: batch, product: product.id, location: place.id, shelf: '', expiry, manufactured, storage: quantity, floor: 0, version: 1 });
+    if (existing) {
+      check((existing.supplier || suppliersByLot.get(batch)) === supplier.id, 'Mã lô thuộc nhà cung cấp khác hoặc chưa xác định được nguồn nhập.');
+      existing.supplier = supplier.id;
+      tracked(existing, 'storage', quantity);
+    } else {
+      data.lots.push({ id: batch, product: product.id, supplier: supplier.id, location: place.id, shelf: '', expiry, manufactured,
+        storage: quantity, floor: 0, version: 1 });
+    }
     return { product: product.id, batch, quantity, declared, cost, reason, location: place.id, expiry, manufactured };
   });
   if (po) po.status = po.lines.every(row => row.received === row.quantity) ? 'done' : 'partial';
@@ -435,38 +526,49 @@ register('receipts.incident', 'receipts.create', (data, args, user) => {
     lines: [], incident, by: user.id });
 });
 
-register('fefo.generate', 'fefo.pick', (data, args, user) => {
-  const needs = shelfNeeds(data).filter(row => !data.transfers.some(order => ['pending', 'picked'].includes(order.status) &&
+function fefoPlan(data, position) {
+  const needs = shelfNeeds(data).filter(row => (!position || row.position === position) &&
+    !data.transfers.some(order => ['pending', 'picked'].includes(order.status) &&
     order.lines.some(line => line.target === row.position)));
+  const storage = new Set(data.positions.filter(row => row.area === 'storage' && active(row)).map(row => row.id));
+  const outgoing = issueReservations(data);
   const lines = [];
   const reserved = new Map();
   for (const order of data.transfers.filter(row => row.status === 'pending')) {
     for (const line of order.lines) reserved.set(line.lot, (reserved.get(line.lot) || 0) + line.quantity);
   }
   for (const need of needs) {
-    let remaining = qty(need.max - need.current);
-    const lots = data.lots.filter(row => row.product === need.product && row.storage > 0 && daysLeft(row.expiry) > 0)
+    let remaining = qty(Math.min(need.max - need.current, need.capacity - need.occupied));
+    const lots = data.lots.filter(row => row.product === need.product && storage.has(row.location) && daysLeft(row.expiry) > 0 &&
+      (!row.floor || row.shelf === need.position))
       .sort((a, b) => a.expiry.localeCompare(b.expiry) || a.location.localeCompare(b.location));
     for (const lot of lots) {
-      const quantity = qty(Math.min(remaining, Math.max(0, lot.storage - (reserved.get(lot.id) || 0))));
+      const quantity = qty(Math.min(remaining, stockForIssue(lot, 'storage', outgoing) - (reserved.get(lot.id) || 0)));
       if (quantity <= 0) continue;
       lines.push({ lot: lot.id, product: lot.product, expiry: lot.expiry, origin: lot.location, target: need.position, quantity });
       reserved.set(lot.id, (reserved.get(lot.id) || 0) + quantity);
       remaining = qty(remaining - quantity);
     }
   }
+  return lines.sort((a, b) => a.origin.localeCompare(b.origin) || a.target.localeCompare(b.target) || a.expiry.localeCompare(b.expiry));
+}
+
+register('fefo.generate', 'fefo.pick', (data, args, user) => {
+  const lines = fefoPlan(data, args.position);
   check(lines.length, 'Hiện chưa có kệ thiếu hàng có thể bổ sung từ kho.');
-  lines.sort((a, b) => a.origin.localeCompare(b.origin) || a.target.localeCompare(b.target) || a.expiry.localeCompare(b.expiry));
   return post(data.transfers, 'FEFO', { lines, status: 'pending', by: user.id });
 });
 
 register('fefo.pick', 'fefo.pick', (data, args, user) => {
   const row = find(data.transfers, args.id, 'Lệnh châm hàng');
   ensureStatus(row, 'pending');
+  const reserved = issueReservations(data);
   row.lines.forEach((line, index) => {
     const lot = find(data.lots, line.lot, 'Lô hàng');
     line.picked = amount(args.quantities?.[index], 'Lượng thực lấy', 0);
     check(line.picked <= line.quantity && (line.picked === 0 || daysLeft(lot.expiry) > 0), 'Lượng lấy vượt yêu cầu hoặc lô đã hết hạn.');
+    check(!line.picked || (lot.location === line.origin && line.picked <= stockForIssue(lot, 'storage', reserved)),
+      'Vị trí hoặc tồn có thể lấy của lô đã thay đổi.', 409);
     line.pickReason = str(args.reasons?.[index], 'Lý do chênh lệch', line.picked !== line.quantity);
     tracked(lot, 'storage', -line.picked);
   });
@@ -494,10 +596,10 @@ register('fefo.shelve', 'fefo.shelve', (data, args, user) => {
 
 register('counts.create', 'counts.review', (data, args, user) => {
   const position = find(data.positions, args.position, 'Vị trí');
-  check(!data.counts.some(row => row.position === position.id && ['open', 'pending', 'recount'].includes(row.status)), 'Vị trí này đã có đợt kiểm kê.');
-  const lines = data.lots.filter(row => position.area === 'floor' ? row.shelf === position.id : row.location === position.id)
+  check(canOpenCount(data, position), 'Vị trí đã ngừng hoạt động hoặc có đợt kiểm kê chưa hoàn tất.');
+  const lines = lotsAt(data, position)
     .map(row => ({ lot: row.id, product: row.product, book: row[position.area], version: row.version, actual: null, reason: '' }));
-  check(lines.length, 'Vị trí này chưa có lô để kiểm kê.');
+  check(lines.some(line => line.book > 0), 'Vị trí này chưa có lô còn tồn để kiểm kê.');
   return post(data.counts, 'KK', { position: position.id, area: position.area, lines, status: 'open', by: user.id });
 });
 
@@ -530,27 +632,54 @@ register('counts.review', 'counts.review', (data, args, user) => {
 });
 
 for (const [module, prefix] of [['disposal', 'XH'], ['supplierReturns', 'TRN']]) {
+  const isReturn = module === 'supplierReturns';
   register(module + '.create', module + '.create', (data, args, user) => {
-    const lot = find(data.lots, args.lot, 'Lô hàng');
-    const area = select(args.area, ['storage', 'floor'], 'Khu vực');
-    const quantity = amount(args.quantity, 'Số lượng');
-    check((user.role !== 'floor' || area === 'floor') && lot[area] >= quantity, 'Số lượng hoặc khu vực không hợp lệ.');
-    const supplier = module === 'supplierReturns' ? find(data.suppliers, args.supplier, 'Nhà cung cấp').id : '';
-    return post(data[module], prefix, { lot: lot.id, area, quantity, supplier, status: 'pending',
-      reason: str(args.reason, 'Lý do'), value: Math.round(quantity * find(data.products, lot.product).cost), by: user.id });
+    const supplier = isReturn ? find(data.suppliers, args.supplier, 'Nhà cung cấp').id : '';
+    const suppliersByLot = isReturn ? supplierLinks(data).lots : null;
+    const reserved = issueReservations(data);
+    const seen = new Set();
+    const lines = list(args.lines ?? [args], 'Chi tiết xuất hàng').map(input => {
+      const lot = find(data.lots, input.lot, 'Lô hàng');
+      check(!isReturn || suppliersByLot.get(lot.id) === supplier, 'Lô ' + lot.id + ' không thuộc nhà cung cấp đã chọn.');
+      const area = select(input.area, stockAreas, 'Khu vực');
+      const position = issuePosition(data, lot, area);
+      check(position && (input.position === undefined || input.position === position), 'Vị trí xuất không khớp với lô ' + lot.id + '.');
+      const quantity = amount(input.quantity, 'Số lượng');
+      check((user.role !== 'floor' || area === 'floor') && stockForIssue(lot, area, reserved) >= quantity,
+        'Số lượng hoặc khu vực không hợp lệ.');
+      const key = issueKey(lot.id, area);
+      check(!seen.has(key), 'Lô và vị trí xuất bị chọn trùng.');
+      seen.add(key);
+      return { lot: lot.id, area, position, quantity, value: Math.round(quantity * find(data.products, lot.product).cost) };
+    });
+    return post(data[module], prefix, { ...(args.lines ? { lines } : lines[0]), supplier, status: 'pending',
+      reason: str(args.reason, 'Lý do'), value: sum(lines, line => line.value), by: user.id });
   });
   register(module + '.approve', module + '.approve', (data, args, user) => {
     const row = find(data[module], args.id);
     ensureStatus(row, 'pending');
     check(row.by !== user.id, 'Người lập không được tự duyệt chứng từ.', 403);
     const decision = select(args.decision, ['approved', 'rejected'], 'Quyết định');
+    if (isReturn && decision === 'approved') {
+      const { lots } = supplierLinks(data);
+      check(row.supplier && issueLines(row).every(line => lots.get(line.lot) === row.supplier),
+        'Phiếu có lô thuộc nhà cung cấp khác hoặc chưa rõ nguồn nhập.');
+    }
     return Object.assign(row, { status: decision, approver: user.id, approvalNote: str(args.reason, 'Lý do từ chối', decision === 'rejected') });
   });
   register(module + '.execute', module + '.execute', (data, args, user) => {
     const row = find(data[module], args.id);
     ensureStatus(row, 'approved');
-    const lot = find(data.lots, row.lot, 'Lô hàng');
-    tracked(lot, row.area, -row.quantity);
+    const suppliersByLot = isReturn ? supplierLinks(data).lots : null;
+    const reserved = issueReservations(data, row.id);
+    for (const line of issueLines(row)) {
+      const lot = find(data.lots, line.lot, 'Lô hàng');
+      check(!isReturn || (row.supplier && suppliersByLot.get(lot.id) === row.supplier), 'Lô ' + lot.id + ' không thuộc nhà cung cấp trên phiếu.', 409);
+      const position = issuePosition(data, lot, line.area);
+      check(position && (!line.position || line.position === position), 'Vị trí xuất của lô ' + lot.id + ' đã thay đổi.', 409);
+      check(stockForIssue(lot, line.area, reserved) >= line.quantity, 'Tồn có thể xuất của lô ' + lot.id + ' đã thay đổi.', 409);
+      tracked(lot, line.area, -line.quantity);
+    }
     return Object.assign(row, { status: 'done', execution: str(args.reason, 'Chứng từ / minh chứng thực hiện'), executor: user.id, executedAt: now() });
   });
 }

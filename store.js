@@ -140,7 +140,8 @@ function seed() {
     ['SP008-01', 'SP008', 4, 8, 500, 'KHO-B02-T1', 'KE-D04-T2'],
     ['SP009-01', 'SP009', 4, 10, 2, 'KHO-A01-T1', 'KE-D01-T1']
   ].map(([batch, product, storage, floor, due, location, shelf]) => ({
-    id: 'LOT-' + batch, product, storage, floor, expiry: day(due), manufactured: day(-25), location, shelf, version: 1
+    id: 'LOT-' + batch, product, supplier: products.find(row => row.id === product).supplier,
+    storage, floor, expiry: day(due), manufactured: day(-25), location, shelf, version: 1
   }));
   const tiers = [
     ['Đồng', 0, 1], ['Bạc', 5000000, 2], ['Vàng', 15000000, 3], ['Kim Cương', 30000000, 5]

@@ -404,7 +404,10 @@ async function saved(name, input, message = 'Đã lưu thay đổi.') {
 
 function ask(title, content, name, build, { label = 'Xác nhận', size = '', message = 'Đã lưu thay đổi.', onOpen, onResult } = {}) {
   modal(title, content, { size, footer: submitLabel(label), onOpen,
-    onSubmit: async (values, form) => onResult?.(await saved(name, build(values, form), message)) });
+    onSubmit: async (values, form) => {
+      const result = await saved(name, build(values, form), message);
+      return onResult?.(result);
+    } });
 }
 
 function confirmAction(title, message, name, input, { reason = '', label = 'Xác nhận' } = {}) {
