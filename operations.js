@@ -862,6 +862,23 @@ register('members.voucher', 'members.write', (data, args) => {
   return post(data.vouchers, 'VC', { member: member.id, value: points * tier.value, min: money(args.min, 'Giá trị đơn tối thiểu'), expiry, status: 'active' });
 });
 
+register('members.voucherEdit', 'members.write', (data, args) => {
+  const voucher = find(data.vouchers, String(args.id).trim().toUpperCase(), 'E-Voucher');
+  check(voucher.status === 'active' && voucher.expiry >= day(), 'Chỉ được sửa E-Voucher còn hiệu lực.');
+  const expiry = date(args.expiry, 'Hạn voucher');
+  check(expiry >= day(), 'Hạn voucher phải từ hôm nay trở đi.');
+  voucher.min = money(args.min, 'Giá trị đơn tối thiểu');
+  voucher.expiry = expiry;
+  return voucher;
+});
+
+register('members.voucherCancel', 'members.write', (data, args) => {
+  const voucher = find(data.vouchers, String(args.id).trim().toUpperCase(), 'E-Voucher');
+  check(voucher.status === 'active', 'Chỉ được hủy E-Voucher đang hoạt động.');
+  voucher.status = 'cancelled';
+  return voucher;
+});
+
 register('complaints.create', 'complaints.write', (data, args, user) => {
   find(data.members, args.member, 'Hội viên');
   if (args.supplier) find(data.suppliers, args.supplier, 'Nhà cung cấp');
