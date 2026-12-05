@@ -118,7 +118,7 @@ screens.po = {
 function markdownForm(row) {
   const data = vm.data;
   const body = fields(field('Tên quy tắc', 'name', { value: row?.name, full: true }),
-    drop('Danh mục áp dụng', 'category', optionsOf(data.categories, 'Không chọn danh mục'), row?.category, false),
+    drop('Danh mục áp dụng', 'category', optionsOf(data.categories.filter(item => item.status === 'active' || item.id === row?.category), 'Không chọn danh mục'), row?.category, false),
     drop('SKU áp dụng', 'product', productOptions(data.products, 'Không chọn SKU'), row?.product, false),
     number('Giá sàn / ĐVT cơ sở', 'floor', row?.floor),
     dateField('Ngày bắt đầu', 'start', row?.start), dateField('Ngày kết thúc', 'end', row?.end || localDay(30)), stateField(row?.status),
@@ -171,7 +171,7 @@ function promotionForm(row) {
   ask(row ? 'Sửa khuyến mãi' : 'Tạo khuyến mãi', fields(
     field('Tên chương trình', 'name', { value: row?.name, full: true }), drop('Loại ưu đãi', 'type', Object.entries(promoTypes), row?.type),
     number('Mức giảm (% hoặc đồng)', 'value', row?.value, 0, .01),
-    drop('Danh mục', 'category', optionsOf(data.categories, 'Tất cả danh mục'), row?.category, false),
+    drop('Danh mục', 'category', optionsOf(data.categories.filter(item => item.status === 'active' || item.id === row?.category), 'Tất cả danh mục'), row?.category, false),
     drop('Hạng hội viên', 'tier', optionsOf(data.tiers, 'Tất cả khách hàng'), row?.tier, false),
     field('SKU áp dụng (cách nhau bằng dấu phẩy)', 'sku', { value: row?.sku?.join(', '), required: false, placeholder: 'SP001, SP002' }),
     field('SKU loại trừ', 'excluded', { value: row?.excluded?.join(', '), required: false }),
@@ -395,6 +395,20 @@ function accountForm(row) {
   'users.save', values => ({ ...values, id: row?.id }));
 }
 
+const permissionGroups = [
+  ['Tổng quan', ['dashboard']],
+  ['Bán hàng', ['pos', 'invoices', 'returns', 'returns.create', 'returns.approve', 'shifts', 'shifts.operate', 'shifts.reconcile']],
+  ['Hàng hóa & Kho', ['catalog', 'catalog.write', 'stock', 'receipts', 'receipts.create', 'planogram', 'planogram.write',
+    'fefo', 'fefo.pick', 'fefo.shelve', 'counts', 'counts.enter', 'counts.review',
+    'disposal', 'disposal.create', 'disposal.approve', 'disposal.execute',
+    'supplierReturns', 'supplierReturns.create', 'supplierReturns.approve', 'supplierReturns.execute', 'scales', 'scales.sync']],
+  ['Mua hàng & Tài chính', ['suppliers', 'suppliers.write', 'proposals', 'proposals.write', 'po', 'po.approve', 'po.send',
+    'finance', 'finance.create', 'finance.approve']],
+  ['Khuyến mãi & CRM', ['markdown', 'markdown.write', 'promotions', 'promotions.write', 'crossSell', 'crossSell.write',
+    'members', 'members.write', 'complaints', 'complaints.write', 'complaints.approve']],
+  ['Quản trị', ['reports', 'users', 'users.write', 'audit']]
+];
+
 screens.users = {
   render(data, view) {
     return standardHead(view) +
@@ -412,12 +426,21 @@ screens.users = {
       const [role, title] = Object.entries(roles)[i];
       const original = permissions[role];
       const canEdit = can('users.write') && role !== 'admin' && (vm.user.role === 'admin' || role !== 'manager');
-      const content = renderTemplate('permission-list', { items: Object.entries(rights).map(([key, label]) => {
+      const groupedKeys = new Set(permissionGroups.flatMap(([, keys]) => keys));
+      const extraKeys = Object.keys(rights).filter(key => !groupedKeys.has(key));
+      const groups = [...permissionGroups, ...(extraKeys.length ? [['Khác', extraKeys]] : [])];
+      const renderItem = key => {
         const checked = original.includes(key);
         const disabled = !canEdit || key === 'dashboard' || key === 'users.write' && (role !== 'manager' || vm.user.role !== 'admin') ||
           vm.user.role !== 'admin' && !can(key) && !checked;
-        return renderTemplate('permission-checkbox', { key, label, checked, disabled });
-      }).join('') });
+        return renderTemplate('permission-checkbox', { key, label: rights[key], checked, disabled });
+      };
+      const content = groups.map(([group, keys]) => {
+        const valid = keys.filter(key => Object.hasOwn(rights, key));
+        if (!valid.length) return '';
+        return '<section class="permission-group"><h3>' + esc(group) + '</h3>' +
+          renderTemplate('permission-list', { items: valid.map(renderItem).join('') }) + '</section>';
+      }).join('');
       if (!canEdit) return modal(title, content, { size: 'wide-dialog' });
       modal(title, content, { size: 'wide-dialog', footer: submitLabel('Lưu phân quyền'), onSubmit: async (_, form) => {
         const selection = [...form.querySelectorAll('input:checked')].map(node => node.value);
@@ -488,9 +511,24 @@ function reportRows(data) {
   }).sort((a, b) => b.quantity - a.quantity || a.name.localeCompare(b.name, 'vi'));
   return { invoices, returns, turnover, cost: cost - recovered, products, events: data.stockEvents.filter(row => inRange(row.date)) };
 }
+const skuGroup = (row, index, total) => row.quantity === 0 ? 'Chưa bán' : index < 3 ? 'Bán chạy' :
+  index >= total - 3 ? 'Bán chậm' : 'Theo dõi';
+
+function reportTables(data, model) {
+  const skuRows = model.products.map((row, index) => ({
+    ...row, group: skuGroup(row, index, model.products.length)
+  }));
+  const memberRows = data.members.map(row => {
+    const orders = model.invoices.filter(item => item.member === row.id);
+    return { ...row, tierName: lookup(data.tiers, row.tier), orders: orders.length, periodSpending: totalOf(orders, item => item.total) };
+  });
+  return { skuRows, memberRows };
+}
+
 screens.reports = {
   render(data, view) {
     const model = reportRows(data);
+    const { skuRows, memberRows } = reportTables(data, model);
     return standardHead(view) +
       renderTemplate('report-filter', { from: reportWindow.from, to: reportWindow.to }) +
       metrics(
@@ -500,15 +538,11 @@ screens.reports = {
         metric('Biến động kho', vn(model.events.length), 'Thao tác kho trong kỳ', 'boxes', 'amber')
       ) +
       block('Sức bán theo SKU', 'Sắp theo số lượng bán từ cao xuống thấp', table(['SKU', 'Sản phẩm', 'Lượng bán', 'Doanh thu dòng', 'Nhóm'],
-        model.products.map((row, index) => [code(row.id), nameCell(row.name), vn(row.quantity), moneyCell(row.sales),
-          pill(row.quantity && index < 3 ? 'active' : 'inactive', row.quantity === 0 ? 'Chưa bán' : index < 3 ? 'Bán chạy' :
-            index >= model.products.length - 3 ? 'Bán chậm' : 'Theo dõi')])) ) +
+        skuRows.map(row => [code(row.id), nameCell(row.name), vn(row.quantity), moneyCell(row.sales),
+          pill(row.group === 'Bán chạy' ? 'active' : 'inactive', row.group)]))) +
       block('Phân khúc hội viên', 'Tần suất mua trong kỳ và chi tiêu tích lũy', table(['Hội viên', 'Hạng', 'Lượt mua', 'Chi tiêu trong kỳ', 'Tổng chi tiêu'],
-        data.members.map(row => {
-          const orders = model.invoices.filter(item => item.member === row.id);
-          return [nameCell(row.name, row.id), pill('active', lookup(data.tiers, row.tier)), vn(orders.length),
-            moneyCell(totalOf(orders, item => item.total)), moneyCell(row.spending)];
-        }))) +
+        memberRows.map(row => [nameCell(row.name, row.id), pill('active', row.tierName), vn(row.orders),
+          moneyCell(row.periodSpending), moneyCell(row.spending)]))) +
       block('Lịch sử biến động kho', 'Phiếu nhập, châm hàng, kiểm kê, xuất hủy và xuất trả', table(['Ngày', 'Loại biến động', 'Mã chứng từ'],
         model.events.map(row => [dateCell(row.date), esc(actionLabel(row.action)), code(row.record)])));
   },
@@ -524,8 +558,45 @@ screens.reports = {
   handlers: {
     export() {
       const model = reportRows(vm.data);
-      csv('greenmart-bao-cao-' + reportWindow.to, ['SKU', 'Sản phẩm', 'Lượng bán', 'Doanh thu dòng'], model.products.map(row =>
-        [row.id, row.name, row.quantity, row.sales]));
+      const { skuRows, memberRows } = reportTables(vm.data, model);
+      csv('greenmart-bao-cao-' + reportWindow.from + '_' + reportWindow.to,
+        ['Mục', 'Chỉ tiêu / Mã', 'Tên / Nội dung', 'Giá trị 1', 'Giá trị 2', 'Ghi chú'],
+        [
+          ['Tổng hợp', 'Kỳ báo cáo', dateFmt(reportWindow.from) + ' - ' + dateFmt(reportWindow.to), '', '', ''],
+          ['Tổng hợp', 'Doanh thu thuần', '', model.turnover, '', 'Đã cấn trừ tiền hoàn'],
+          ['Tổng hợp', 'Lợi nhuận gộp ước tính', '', model.turnover - model.cost, '', 'Doanh thu thuần trừ giá vốn'],
+          ['Tổng hợp', 'Giao dịch bán', '', model.invoices.length, model.returns.length, 'Cột 2: Đổi trả hoàn tất'],
+          ['Tổng hợp', 'Biến động kho', '', model.events.length, '', 'Thao tác kho trong kỳ'],
+          [],
+          ['Sức bán SKU', 'SKU', 'Sản phẩm', 'Lượng bán', 'Doanh thu dòng', 'Nhóm'],
+          ...skuRows.map(row => ['Sức bán SKU', row.id, row.name, row.quantity, row.sales, row.group]),
+          [],
+          ['Hội viên', 'Mã hội viên', 'Họ tên', 'Lượt mua', 'Chi tiêu trong kỳ', 'Hạng / Tổng chi tiêu'],
+          ...memberRows.map(row => ['Hội viên', row.id, row.name, row.orders, row.periodSpending, row.tierName + ' · ' + row.spending]),
+          [],
+          ['Biến động kho', 'Ngày', 'Loại biến động', 'Mã chứng từ', '', ''],
+          ...model.events.map(row => ['Biến động kho', dateFmt(row.date), actionLabel(row.action), row.record, '', ''])
+        ]);
+    },
+    print() {
+      const model = reportRows(vm.data);
+      const { skuRows, memberRows } = reportTables(vm.data, model);
+      printDocument('Báo cáo quản trị (' + dateFmt(reportWindow.from) + ' – ' + dateFmt(reportWindow.to) + ')',
+        detailPairs([
+          ['Doanh thu thuần', currency(model.turnover)],
+          ['Lợi nhuận gộp ước tính', currency(model.turnover - model.cost)],
+          ['Giao dịch bán', vn(model.invoices.length) + ' (' + vn(model.returns.length) + ' đổi trả)'],
+          ['Biến động kho', vn(model.events.length)]
+        ]) +
+        renderTemplate('section-label', { label: 'Sức bán theo SKU' }) +
+        table(['SKU', 'Sản phẩm', 'Lượng bán', 'Doanh thu dòng', 'Nhóm'],
+          skuRows.map(row => [code(row.id), esc(row.name), vn(row.quantity), moneyCell(row.sales), esc(row.group)])) +
+        renderTemplate('section-label', { label: 'Phân khúc hội viên' }) +
+        table(['Hội viên', 'Hạng', 'Lượt mua', 'Chi tiêu trong kỳ', 'Tổng chi tiêu'],
+          memberRows.map(row => [nameCell(row.name, row.id), esc(row.tierName), vn(row.orders), moneyCell(row.periodSpending), moneyCell(row.spending)])) +
+        renderTemplate('section-label', { label: 'Lịch sử biến động kho' }) +
+        table(['Ngày', 'Loại biến động', 'Mã chứng từ'],
+          model.events.map(row => [dateCell(row.date), esc(actionLabel(row.action)), code(row.record)])));
     }
   }
 };

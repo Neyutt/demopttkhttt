@@ -252,7 +252,7 @@ dialog::backdrop{background:#192e28a0}
 .progress{height:6px;border-radius:20px;background:#e5eee8;overflow:hidden;margin:5px 0}
 .progress i{display:block;width:var(--width);height:100%;background:#31946c;border-radius:20px}
 .progress .warning-bar{background:#be8840}
-.permission-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px 9px;margin:9px 0}
+.permission-group{border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin-bottom:10px;background:#fafcfb}.permission-group:last-child{margin-bottom:0}.permission-group h3{margin:0 0 8px;font-size:.75rem;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:#247055}.permission-group .permission-list{margin:0}.permission-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px 9px;margin:9px 0}
 .pos-grid{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(340px,1fr);gap:15px;align-items:start}
 .product-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(144px,1fr));gap:9px;padding:14px}
 .product-card{text-align:left;display:grid;gap:6px;min-height:111px;padding:10px;border:1px solid #e2ece6;border-radius:10px;background:#fff;color:#293e33}

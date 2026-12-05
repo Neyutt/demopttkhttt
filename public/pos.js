@@ -38,8 +38,10 @@ const productBy = key => vm.data.products.find(row => row.id === key);
 function categoryMatch(product, target, data = vm.data) {
   let key = product.category;
   for (let index = 0; key && index < 3; index++) {
+    const row = data.categories.find(item => item.id === key);
+    if (!row || row.status !== 'active') return false;
     if (key === target) return true;
-    key = data.categories.find(row => row.id === key)?.parent;
+    key = row.parent;
   }
   return false;
 }
@@ -230,7 +232,7 @@ screens.pos = {
       queueWarning: queue.length ? renderTemplate('pos-queued', { count: queue.length }) : '',
       catalog: renderTemplate('pos-catalog', {
         search: pos.search, products: posCatalog(data),
-        categories: data.categories.filter(row => !row.parent).map(row => option(row.id, row.name, pos.category === row.id)).join('')
+        categories: data.categories.filter(row => !row.parent && row.status === 'active').map(row => option(row.id, row.name, pos.category === row.id)).join('')
       }),
       cart: cartView(data), count: pos.cart.length, hideCartLink: !pos.cart.length,
       shiftStatus: pill(data.shift ? 'active' : 'inactive', data.shift ? 'Ca đang mở' : 'Chưa mở ca')
