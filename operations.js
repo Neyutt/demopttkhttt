@@ -520,28 +520,42 @@ register('proposals.generate', 'proposals.write', (data, args, user) => {
     message: ids.length ? '' : 'Không phát sinh đề xuất mua hàng' };
 });
 
+// Khóa lạc quan: đơn đã đổi bởi người khác thì từ chối thao tác (sơ đồ tuần tự 3.22, bước 12a).
+const checkVersion = (row, version) => check(version === undefined || Number(version) === (row.version || 1),
+  'Đơn đã được thay đổi bởi người khác. Hãy tải lại danh sách trước khi thao tác.', 409);
+
 register('proposals.submit', 'proposals.write', (data, args, user) => {
   const row = find(data.proposals, args.id, 'Phiếu đề xuất');
   ensureStatus(row, 'draft');
   const supplier = find(data.suppliers, row.supplier, 'Nhà cung cấp');
   check(active(supplier), 'Nhà cung cấp đang ngừng hoạt động, không thể gửi duyệt.');
-  const lines = row.lines.map((line, index) => {
-    const quantity = amount(args.quantities?.[index], 'Số lượng đặt');
-    orderRule(line, quantity);
-    return { ...line, quantity, reason: str(args.reasons?.[index], 'Lý do điều chỉnh', quantity !== line.suggested) };
+  const removed = [];
+  const lines = row.lines.flatMap((line, index) => {
+    // Số lượng 0 nghĩa là xóa dòng khỏi phiếu; mọi thay đổi so với gợi ý đều bắt buộc có lý do (2.3.2.11, bước 12).
+    const quantity = num(args.quantities?.[index], 'Số lượng đặt', 0, 1e7);
+    if (quantity !== 0) orderRule(line, qty(quantity));
+    const reason = str(args.reasons?.[index], quantity === 0 ? 'Lý do xóa dòng hàng' : 'Lý do điều chỉnh', quantity !== line.suggested);
+    if (quantity === 0) {
+      removed.push({ product: line.product, quantity: line.suggested, reason, by: user.id, date: now() });
+      return [];
+    }
+    return [{ ...line, quantity: qty(quantity), reason }];
   });
+  check(lines.length > 0, 'Phiếu phải còn ít nhất một dòng hàng. Hãy hủy phiếu nếu không cần đặt.');
   const vatPercent = num(orValue(args.vatPercent, row.vatPercent ?? DEFAULT_VAT_PERCENT), 'Thuế VAT', 0, 100);
   const shipping = money(orValue(args.shipping, row.shipping ?? 0), 'Phí vận chuyển');
   const amounts = orderTotal(lines, vatPercent, shipping);
   check(supplier.debt + amounts.total <= supplier.limit, 'Tổng giá trị vượt hạn mức công nợ của nhà cung cấp. Phiếu được giữ ở trạng thái Nháp.');
-  Object.assign(row, { lines, vatPercent, shipping, ...amounts, status: 'submitted' });
+  Object.assign(row, { lines, vatPercent, shipping, ...amounts, status: 'pending', removedLines: [...(row.removedLines || []), ...removed] });
   return post(data.purchaseOrders, 'PO', { proposal: row.id, supplier: row.supplier, lines: lines.map(line => ({ ...line, received: 0 })),
-    due: day(Math.ceil(supplier.lead)), ...amounts, vatPercent, shipping, status: 'pending', by: user.id });
+    due: day(Math.ceil(supplier.lead)), ...amounts, vatPercent, shipping, status: 'pending', by: user.id, version: 1,
+    paymentTerms: 'Chuyển khoản', deliveryPlace: 'Kho siêu thị' });
 });
 
 register('po.approve', 'po.approve', (data, args, user) => {
   const row = find(data.purchaseOrders, args.id, 'Đơn đặt hàng');
   ensureStatus(row, 'pending');
+  checkVersion(row, args.version);
   check(row.by !== user.id, 'Người lập không được tự duyệt đơn.', 403);
   const decision = select(args.decision, ['approved', 'returned', 'rejected'], 'Quyết định');
   const supplier = find(data.suppliers, row.supplier, 'Nhà cung cấp');
@@ -551,10 +565,10 @@ register('po.approve', 'po.approve', (data, args, user) => {
     const removed = [];
     row.lines.forEach((line, index) => {
       const next = num(args.quantities[index], 'Số lượng duyệt', 0, 1e7);
+      if (next !== 0) orderRule(line, qty(next));
       const reason = str(args.reasons?.[index], next === 0 ? 'Lý do xóa dòng hàng' : 'Lý do điều chỉnh số lượng', next !== line.quantity);
       if (next === 0) return removed.push({ product: line.product, quantity: line.quantity, reason, by: user.id, date: now() });
       const quantity = qty(next);
-      orderRule(line, quantity);
       kept.push({ ...line, quantity, approvalNote: reason });
     });
     check(kept.length > 0, 'Đơn phải còn ít nhất một dòng hàng. Hãy từ chối đơn nếu không cần nhập.');
@@ -565,30 +579,26 @@ register('po.approve', 'po.approve', (data, args, user) => {
   check(decision !== 'approved' || (active(supplier) && supplier.debt + row.total <= supplier.limit),
     'Tổng giá trị vượt hạn mức công nợ của nhà cung cấp hoặc nhà cung cấp đang ngừng hoạt động.');
   const approving = decision === 'approved';
-  return Object.assign(row, { status: decision, reviewer: user.id, approvedAt: approving ? now() : row.approvedAt,
-    poNo: approving ? nextPoNo(data) : row.poNo, note: str(args.reason, 'Lý do trả về / từ chối', !approving) });
+  const reason = str(args.reason, approving ? 'Ghi chú duyệt' : 'Lý do trả về / từ chối', !approving);
+  const proposal = data.proposals.find(item => item.id === row.proposal);
+  row.version = (row.version || 1) + 1;
+  if (approving) {
+    if (proposal) proposal.status = 'approved';
+    return Object.assign(row, { status: 'approved', reviewer: user.id, approvedAt: now(), poNo: nextPoNo(data), note: reason });
+  }
+  if (decision === 'rejected') {
+    if (proposal) proposal.status = 'rejected';
+    return Object.assign(row, { status: 'rejected', reviewer: user.id, note: reason });
+  }
+  // Trả lại: hủy đơn tạm; phiếu đề xuất về Nháp kèm yêu cầu chỉnh sửa để mua hàng gửi duyệt lại (sơ đồ 3.22, nhánh trả lại).
+  if (proposal) Object.assign(proposal, { status: 'draft', returnNote: reason, returnedBy: user.id, returnedAt: now() });
+  return Object.assign(row, { status: 'cancelled', reviewer: user.id, note: reason });
 });
 
 register('po.send', 'po.send', (data, args, user) => {
   const row = find(data.purchaseOrders, args.id, 'Đơn đặt hàng');
   ensureStatus(row, 'approved');
   return Object.assign(row, { status: 'sent', sentBy: user.id, sentAt: now(), dispatch: str(args.reference, 'Kênh / mã gửi PO') });
-});
-
-register('po.resubmit', 'proposals.write', (data, args) => {
-  const row = find(data.purchaseOrders, args.id, 'Đơn đặt hàng');
-  ensureStatus(row, 'returned');
-  row.lines.forEach((line, index) => {
-    const quantity = amount(args.quantities?.[index], 'Số lượng đặt');
-    orderRule(line, quantity);
-    line.quantity = quantity;
-    line.reason = str(args.reasons?.[index], 'Giải trình điều chỉnh');
-  });
-  const supplier = find(data.suppliers, row.supplier, 'Nhà cung cấp');
-  const amounts = orderTotal(row.lines, row.vatPercent ?? 0, row.shipping ?? 0);
-  check(active(supplier) && supplier.debt + amounts.total <= supplier.limit,
-    'Tổng giá trị vượt hạn mức công nợ của nhà cung cấp. Phiếu được giữ ở trạng thái Trả lại.');
-  return Object.assign(row, { status: 'pending', ...amounts });
 });
 
 function markdownDraft(data, args) {
