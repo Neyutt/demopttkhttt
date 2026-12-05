@@ -222,7 +222,7 @@ test('Xuất trả NCC cấn trừ công nợ: đúng NCC đã giao lô, ghi và
   const { srv, accountant, manager } = await fresh(t);
   const warehouse = await srv.as('nvkho01');
   fails(await warehouse.act('supplierReturns.create', { lot: 'LOT-SP001-01', area: 'storage', quantity: 2, supplier: 'NCC_COCA', reason: 'x' }), 400,
-    /LOT-SP001-01 do Vinamilk giao; chỉ trả lại cho đúng nhà cung cấp này/);
+    /LOT-SP001-01 không thuộc nhà cung cấp đã chọn: lô do Vinamilk giao/);
   const debt = (await supplierOf(accountant, 'NCC_VNM')).debt;
   const done = await returnLot(srv, manager, { lot: 'LOT-SP001-01', quantity: 2, supplier: 'NCC_VNM' });
   assert.equal(done.value, 51000);

@@ -173,7 +173,7 @@ kbd{font-family:inherit;color:#64776e;font-size:.65rem;background:#fff;border:1p
 .pill{display:inline-flex;align-items:center;gap:5px;background:#eef2f0;color:#52685d;border-radius:20px;padding:4px 8px;font-size:.72rem;font-weight:650;line-height:1.15;white-space:nowrap}
 .pill::before{display:inline-block;content:"";width:6px;height:6px;border-radius:50%;background:currentColor;opacity:.8;flex:none}
 .pill-active,.pill-paid,.pill-done,.pill-closed,.pill-approved{background:#e5f5eb;color:#1a714e}
-.pill-pending,.pill-near,.pill-recount,.pill-offline,.pill-partial{background:#fff2da;color:#8a581a}
+.pill-pending,.pill-near,.pill-recount,.pill-offline,.pill-partial,.pill-awaitingApproval{background:#fff2da;color:#8a581a}
 .pill-inactive,.pill-rejected,.pill-expired,.pill-exhausted,.pill-returned{background:#faeae7;color:#a04136}
 .pill-open,.pill-processing,.pill-sent,.pill-picked,.pill-submitted{background:#e9f1fb;color:#305f9b}
 .table-scroll{overflow:auto}

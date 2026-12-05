@@ -7,14 +7,16 @@ const nameCell = (name, caption = '') => renderTemplate('name-cell', {
 const fmtArea = value => areaName[value] || '—';
 const docDialog = (title, content) => modal(title, content, { size: 'wide-dialog', footer: renderTemplate('print-button'),
   onOpen: node => { node.querySelector('#document-print').onclick = () => printDocument(title, content); } });
-const statusFilter = keys => renderTemplate('status-filter', { options: keys.map(key => option(key, statusNames[key])).join('') });
+const statusFilter = (keys, labels = {}) => renderTemplate('status-filter', {
+  options: keys.map(key => option(key, labels[key] || statusNames[key])).join('')
+});
 const standardHead = (view, actions = templates.get('actions-' + view.key)?.innerHTML.trim() || '') =>
   pageHead(view.title, view.desc, actions);
 
-function gridTable(view, rows, getter, { description = '', placeholder = 'Tìm theo mã, tên hoặc nội dung…', filter = [], search, extra = '' } = {}) {
+function gridTable(view, rows, getter, { description = '', placeholder = 'Tìm theo mã, tên hoặc nội dung…', filter = [], labels, search, extra = '' } = {}) {
   const list = templates.get('list-' + view.key);
   const headers = [...list.content.querySelectorAll('th')].map(heading => heading.textContent);
-  const filters = filterBar(placeholder, filter.length ? statusFilter(filter) : '');
+  const filters = filterBar(placeholder, filter.length ? statusFilter(filter, labels) : '');
   return block(list.dataset.title, description || rows.length + ' bản ghi', filters + dataTable(headers, rows, getter, { search }), extra);
 }
 const rowLinks = (...elements) => elements.filter(Boolean).join('');
@@ -87,6 +89,7 @@ screens.dashboard = {
       stats.awaiting !== null ? task('Hồ sơ chờ phê duyệt', 'Đơn mua, xuất hủy và lệnh chi', 'file', 'po', stats.awaiting) : '',
       stats.expired !== null ? task('Hàng hết hạn', 'Rà soát lô và lập biên bản', 'alert', 'disposal', stats.expired) : '',
       data.workload.fefo !== undefined ? task('Lệnh châm hàng', 'Theo dõi lấy hàng và xếp kệ', 'truck', 'fefo', data.workload.fefo) : '',
+      data.workload.countApprovals !== undefined ? task('Kiểm kê chờ duyệt', 'Phê duyệt điều chỉnh tồn kho', 'scan', 'counts', data.workload.countApprovals) : '',
       data.workload.counts !== undefined && !stats.sales ? task('Phiếu kiểm kê', 'Các đợt kiểm kê chưa hoàn tất', 'scan', 'counts', data.workload.counts) : '',
       data.workload.po !== undefined && stats.awaiting === null ? task('Đơn đang chờ duyệt', 'Theo dõi tiến độ mua hàng', 'box', 'po', data.workload.po) : '',
       data.workload.finance !== undefined && stats.awaiting === null ? task('Ủy nhiệm chi', 'Các lệnh đang chờ duyệt', 'money', 'finance', data.workload.finance) : '',
@@ -140,7 +143,7 @@ screens.dashboard = {
 
 const repeatBox = (title, add) => renderTemplate('repeater', { title, add });
 
-function setupRepeat(node, rows, renderRow) {
+function setupRepeat(node, rows, renderRow, onAppend) {
   const container = node.querySelector('.repeater');
   let index = 0;
   const append = (row = {}) => {
@@ -153,6 +156,7 @@ function setupRepeat(node, rows, renderRow) {
       else toast('Cần giữ ít nhất một dòng.', 'error');
     };
     container.append(item);
+    onAppend?.(item);
   };
   (rows?.length ? rows : [{}]).forEach(append);
   node.querySelector('[data-repeat-add]').onclick = () => append();
@@ -162,6 +166,21 @@ const readRepeat = (form, values, keys) => [...form.querySelectorAll('[data-line
   Object.fromEntries(keys.map(key => [key, values[key + node.dataset.line]])));
 const plainDay = value => value?.slice(0, 10) || localDay();
 const productOptions = (products, placeholder = 'Chọn sản phẩm') => optionsOf(products, placeholder, row => row.id + ' · ' + row.name);
+
+function setChoices(select, choices, previous = select.value) {
+  select.innerHTML = choices.map(([value, label]) => option(value, label)).join('');
+  if (choices.some(([value]) => value === previous)) select.value = previous;
+}
+
+function requireWarehouseData(available) {
+  if (!available) throw new Error('Máy chủ đang chạy phiên bản cũ. Hãy khởi động lại máy chủ rồi tải lại trang.');
+}
+
+function receiptSuppliers(data) {
+  requireWarehouseData(Array.isArray(data.lots) && data.products.every(row => Array.isArray(row.suppliers)));
+  return data.suppliers.filter(supplier => supplier.status === 'active' &&
+    (data.products.some(row => row.suppliers.includes(supplier.id)) || data.orders.some(row => row.supplier === supplier.id)));
+}
 
 function productForm(row) {
   const { categories, suppliers, traded } = vm.data;
@@ -528,8 +547,14 @@ screens.fefo = {
       ], { filter: ['pending', 'picked', 'done'] });
   },
   handlers: {
-    generate: () => confirmAction('Lập lộ trình FEFO', 'Tạo lệnh cho các kệ thiếu hàng và sắp xếp theo tọa độ kho. Mỗi SKU ưu tiên lô có EXP gần nhất.',
-      'fefo.generate', {}, { label: 'Tạo lệnh' }),
+    generate() {
+      const { needs, targets, products } = vm.data;
+      requireWarehouseData(Array.isArray(targets));
+      const choices = needs.filter(row => targets.includes(row.position)).map(row => [row.position, row.position + ' · ' + lookup(products, row.product)]);
+      if (!choices.length) return docDialog('Lập lộ trình FEFO', info('Hiện chưa có kệ thiếu hàng có thể bổ sung từ kho.'));
+      ask('Lập lộ trình FEFO', fields(drop('Kệ cần bổ sung', 'position', [['', 'Tất cả kệ có thể bổ sung'], ...choices], '', false)),
+        'fefo.generate', values => values, { label: 'Tạo lệnh' });
+    },
     detail(i) {
       const row = vm.data.rows[i];
       docDialog('Lộ trình ' + row.id, table(['Điểm lấy', 'Điểm xếp', 'Sản phẩm / lô', 'EXP', 'Yêu cầu', 'Thực lấy', 'Thực xếp'], row.lines.map(line =>
@@ -550,46 +575,99 @@ function transferForm(row, shelve) {
   }), shelve ? 'fefo.shelve' : 'fefo.pick', values => ({ id: row.id, ...readQty(values, row.lines) }), { label: title, size: 'wide-dialog' });
 }
 
+const countStatusLabels = { pending: 'Chờ kế toán đối soát' };
+const isLegacyCount = row => row.status === 'done' && !row.approver;
+const countStatusLabel = row => isLegacyCount(row) ? 'Đã chốt theo luồng cũ' : countStatusLabels[row.status] || statusNames[row.status];
+
+function countDetails(row) {
+  const showBook = row.lines.some(line => Object.hasOwn(line, 'book'));
+  return detailPairs([['Vị trí', row.position], ['Trạng thái', countStatusLabel(row)],
+    ['Người mở đợt', row.by || '—'], ['Người đếm', row.counter || '—'],
+    ...(row.sourceCount ? [['Kiểm kê lại từ phiếu', row.sourceCount]] : []),
+    ...(showBook ? [['Kế toán đối soát', row.reviewer || '—'], ['Quản lý phê duyệt', row.approver || '—']] : []),
+    ...(row.submittedAt ? [['Gửi duyệt lúc', dateFmt(row.submittedAt) + ' ' + timeFmt(row.submittedAt)]] : []),
+    ...(row.approvedAt ? [['Ngày duyệt', dateFmt(row.approvedAt)]] : [])]) +
+    (isLegacyCount(row) ? info('Phiếu này đã được xử lý theo luồng cũ. Kế toán có thể mở đợt kiểm kê lại tại cùng vị trí.', 'warning') : '') +
+    (row.returnNote ? info(row.returnNote, 'warning') : '') +
+    (row.status === 'recount' && row.note ? info(row.note, 'warning') : '') +
+    table(['Lô / SKU', 'Thực đếm', ...(showBook ? ['Sổ sách', 'Chênh lệch', 'Giải trình'] : [])], row.lines.map(line =>
+      [nameCell(line.lot, lookup(vm.data.products, line.product)), line.actual === null ? '—' : vn(line.actual),
+        ...(showBook ? [vn(line.book), vn(line.actual - line.book), esc(line.reason || '—')] : [])]));
+}
+
 screens.counts = {
   render(data, view) {
+    const help = can('counts.approve') ? 'Mở phiếu Chờ quản lý duyệt để xem giải trình và phê duyệt điều chỉnh tồn kho.' :
+      can('counts.review') ? 'Đối chiếu số thực đếm với sổ sách. Yêu cầu đếm lại hoặc giải trình chênh lệch và gửi quản lý duyệt.' :
+        'Kiểm đếm thực tế và nhập số lượng từng lô theo vị trí được giao.';
     return standardHead(view) +
-      info(can('counts.review') ? 'Số sổ sách chỉ xuất hiện sau khi nhân viên kho gửi kết quả kiểm đếm.' :
-        'Kiểm đếm thực tế và nhập số lượng từng lô theo vị trí đã được phân công.') +
+      info(help) +
       gridTable(view, data.rows, (row, i) => [
-        code(row.id), nameCell(row.position, fmtArea(row.area)), dateCell(row.date), vn(row.lines.length), pill(row.status),
+        code(row.id), nameCell(row.position, fmtArea(row.area)), dateCell(row.date), vn(row.lines.length), pill(row.status, countStatusLabel(row)),
         rowLinks(rowButton('Xem phiếu', 'detail', i), ['open', 'recount'].includes(row.status) && canBtn('counts.enter', 'Kiểm đếm', 'count', i),
-          row.status === 'pending' && canBtn('counts.review', 'Đối soát', 'review', i))
-      ], { filter: ['open', 'pending', 'recount', 'done'] });
+          row.status === 'pending' && canBtn('counts.review', 'Đối soát', 'review', i),
+          row.status === 'pending' && canBtn('counts.review', 'Yêu cầu đếm lại', 'recount', i),
+          isLegacyCount(row) && data.positions.some(position => position.id === row.position) &&
+            canBtn('counts.review', 'Mở đợt kiểm kê lại', 'restartCount', i),
+          row.status === 'awaitingApproval' && canBtn('counts.approve', 'Duyệt điều chỉnh', 'approve', i),
+          row.status === 'awaitingApproval' && canBtn('counts.approve', 'Trả về đối soát', 'returnToReview', i))
+      ], { filter: ['open', 'pending', 'recount', 'awaitingApproval', 'done'], labels: { ...countStatusLabels, done: 'Đã đóng' } });
+  },
+  bind(root) {
+    if (can('counts.approve') && vm.data.rows.some(row => row.status === 'awaitingApproval')) {
+      const filter = root.querySelector('#status-filter');
+      filter.value = 'awaitingApproval';
+      filterRows('', filter.value);
+    }
   },
   handlers: {
     create() {
+      if (!vm.data.positions.length) return docDialog('Mở đợt kiểm kê', info('Hiện chưa có vị trí đủ điều kiện để mở đợt kiểm kê.'));
       ask('Mở đợt kiểm kê', fields(drop('Vị trí kiểm kê', 'position', optionsOf(vm.data.positions, 'Chọn vị trí', row => row.id + ' · ' + fmtArea(row.area)))),
         'counts.create', values => values, { label: 'Mở đợt' });
+    },
+    restartCount(i) {
+      const row = vm.data.rows[i];
+      confirmAction('Mở đợt kiểm kê lại', 'Tạo phiếu mới tại ' + row.position + ' để kiểm đếm theo tồn hiện tại.', 'counts.create',
+        { sourceCount: row.id }, { label: 'Mở đợt kiểm kê lại' });
     },
     count(i) {
       const row = vm.data.rows[i];
       const content = info('Vị trí ' + row.position + '. Nhập số lượng thực tế cho từng lô.') + (row.note ? info(row.note, 'warning') : '') +
         qtyLines(row.lines, { caption: line => line.lot + ' · ' + lookup(vm.data.products, line.product),
           label: 'Thực đếm', current: line => line.actual, reason: false });
-      ask('Kiểm đếm mù ' + row.id, content, 'counts.enter', values => ({ id: row.id, ...readQty(values, row.lines) }),
+      ask('Kiểm đếm mù ' + row.id, content, 'counts.enter', values => ({ id: row.id, version: row.version || 1, ...readQty(values, row.lines) }),
         { label: 'Gửi kết quả', size: 'wide-dialog' });
     },
     detail(i) {
       const row = vm.data.rows[i];
-      const book = row.lines.some(line => Object.hasOwn(line, 'book'));
-      docDialog('Phiếu kiểm kê ' + row.id, detailPairs([['Vị trí', row.position], ['Trạng thái', statusNames[row.status]], ['Người đếm', row.counter || '—']]) +
-        table(['Lô / SKU', 'Thực đếm', ...(book ? ['Sổ sách', 'Chênh lệch', 'Giải trình'] : [])], row.lines.map(line =>
-          [nameCell(line.lot, lookup(vm.data.products, line.product)), line.actual === null ? '—' : vn(line.actual),
-            ...(book ? [vn(line.book), vn(line.actual - line.book), esc(line.reason || '—')] : [])])));
+      docDialog('Phiếu kiểm kê ' + row.id, countDetails(row));
     },
     review(i) {
       const row = vm.data.rows[i];
-      ask('Đối soát ' + row.id, fields(drop('Kết quả', 'decision', [['done', 'Chốt và điều chỉnh tồn'], ['recount', 'Yêu cầu đếm lại']], 'done'),
-        field('Lý do đếm lại', 'reason', { required: false })) +
-        row.lines.map((line, index) => renderTemplate('section-label', { label: line.lot }) +
-          detailPairs([['Sổ sách', vn(line.book)], ['Thực đếm', vn(line.actual)], ['Chênh lệch', vn(line.actual - line.book)]]) +
-          fields(textArea('Giải trình nếu lệch', 'reason' + index, '', false))).join(''),
-      'counts.review', values => ({ id: row.id, ...values, ...readQty(values, row.lines) }), { label: 'Xác nhận đối soát', size: 'wide-dialog' });
+      const content = (row.returnNote ? info(row.returnNote, 'warning') : '') + row.lines.map((line, index) =>
+        renderTemplate('section-label', { label: line.lot }) +
+        detailPairs([['Sổ sách', vn(line.book)], ['Thực đếm', vn(line.actual)], ['Chênh lệch', vn(line.actual - line.book)]]) +
+        (line.actual !== line.book ? fields(textArea('Giải trình chênh lệch', 'reason' + index, line.reason || '')) : '')).join('');
+      ask('Đối soát ' + row.id, content, 'counts.submit', values => ({
+        id: row.id, version: row.version || 1, reasons: row.lines.map((_, index) => values['reason' + index])
+      }), { label: 'Gửi quản lý duyệt', message: 'Phiếu đã chuyển sang Chờ quản lý duyệt.', size: 'wide-dialog' });
+    },
+    recount(i) {
+      const row = vm.data.rows[i];
+      confirmAction('Yêu cầu đếm lại ' + row.id, 'Phiếu sẽ được chuyển về nhân viên kho để kiểm đếm lại.', 'counts.review',
+        { id: row.id, version: row.version || 1, decision: 'recount' }, { reason: 'Lý do yêu cầu đếm lại', label: 'Yêu cầu đếm lại' });
+    },
+    approve(i) {
+      const row = vm.data.rows[i];
+      ask('Duyệt điều chỉnh tồn kho ' + row.id, info('Khi duyệt, hệ thống sẽ cập nhật tồn theo số lượng thực đếm.') + countDetails(row),
+        'counts.approve', () => ({ id: row.id, version: row.version || 1, decision: 'approve' }),
+        { label: 'Phê duyệt và cập nhật tồn', message: 'Đã hoàn tất kiểm kê và cập nhật tồn kho.', size: 'wide-dialog' });
+    },
+    returnToReview(i) {
+      const row = vm.data.rows[i];
+      confirmAction('Trả phiếu ' + row.id + ' về đối soát', 'Kế toán sẽ nhận lại phiếu để xem xét kết quả kiểm đếm.',
+        'counts.approve', { id: row.id, version: row.version || 1, decision: 'return' }, { reason: 'Lý do trả phiếu', label: 'Trả về kế toán' });
     }
   }
 };
@@ -597,11 +675,20 @@ screens.counts = {
 function stockIssue(module) {
   const isDisposal = module === 'disposal';
   const title = isDisposal ? 'biên bản xuất hủy' : 'phiếu xuất trả';
+  const linesOf = row => row.lines || [row];
+  const locationOf = (line, lots) => {
+    const lot = lots.find(row => row.id === line.lot);
+    return line.position || (line.area === 'floor' ? lot?.shelf : lot?.location) || fmtArea(line.area);
+  };
+  const issueDetails = row => table(['Mã lô', 'Vị trí xuất', 'Số lượng'], linesOf(row).map(line =>
+    [code(line.lot), code(locationOf(line, vm.data.lots)), vn(line.quantity)]));
   return {
     render(data, view) {
       return standardHead(view) +
         gridTable(view, data.rows, (row, i) => [
-          code(row.id), nameCell(row.lot, lookup(data.products, lookup(data.lots, row.lot, 'product'))), esc(fmtArea(row.area)), vn(row.quantity),
+          code(row.id), nameCell(linesOf(row).map(line => line.lot).join(', '),
+            linesOf(row).map(line => lookup(data.products, lookup(data.lots, line.lot, 'product'))).join(', ')),
+          esc([...new Set(linesOf(row).map(line => locationOf(line, data.lots)))].join(', ')), vn(totalOf(linesOf(row), line => line.quantity)),
           esc(row.reason), pill(row.status), rowLinks(rowButton('Chi tiết', 'detail', i), row.status === 'pending' && canBtn(module + '.approve', 'Xét duyệt', 'approve', i),
             row.status === 'approved' && canBtn(module + '.execute', 'Xác nhận xuất', 'execute', i))
         ], { filter: ['pending', 'approved', 'rejected', 'done'] });
@@ -609,38 +696,61 @@ function stockIssue(module) {
     handlers: {
       create() {
         const { lots, products, suppliers } = vm.data;
-        const activeLots = lots.filter(row => vm.user.role === 'floor' ? row.floor > 0 : row.storage + row.floor > 0);
-        // Mục 4.3.14: hàng trả NCC được cấn trừ công nợ khi kho bàn giao, nên chỉ trả cho đúng NCC đã giao lô (tự chọn theo lô).
-        const notice = isDisposal ? '' : info('Chỉ trả lại cho đúng nhà cung cấp đã giao lô. Khi kho xác nhận bàn giao, giá trị hàng trả (theo đơn giá nhập) ' +
-          'được cấn trừ vào công nợ của nhà cung cấp đó.');
-        ask('Lập ' + title, notice + fields(drop('Mã lô', 'lot', optionsOf(activeLots, 'Chọn lô hàng', row => row.id + ' · ' + lookup(products, row.product) +
-          ' · EXP ' + dateFmt(row.expiry))),
-        drop('Phân vùng xuất', 'area', vm.user.role === 'floor' ? [['floor', areaName.floor]] : Object.entries(areaName)),
-        number('Lượng xuất', 'quantity', 1, .001, .001),
-        ...(isDisposal ? [] : [drop('Nhà cung cấp nhận', 'supplier', optionsOf(suppliers, 'Chọn nhà cung cấp'))]),
-        textArea('Lý do', 'reason')), module + '.create', values => values, { label: 'Trình duyệt', onOpen: node => {
-          if (isDisposal) return;
+        requireWarehouseData(lots.every(row => Array.isArray(row.sources)));
+        const availableLots = lots.filter(row => row.sources.length);
+        const supplierOptions = (suppliers || []).filter(row => availableLots.some(lot => lot.supplier === row.id));
+        ask('Lập ' + title, fields(
+          ...(isDisposal ? [] : [drop('Nhà cung cấp nhận', 'supplier', optionsOf(supplierOptions,
+            supplierOptions.length ? 'Chọn nhà cung cấp' : 'Không có nhà cung cấp có lô để trả'))]),
+          drop('Mã lô', 'lot', []), drop('Vị trí xuất', 'area', []), number('Lượng xuất', 'quantity', 1, .001, .001),
+          textArea('Lý do', 'reason')), module + '.create', values => ({ ...values,
+          position: availableLots.find(row => row.id === values.lot)?.sources.find(source => source.area === values.area)?.position
+        }), { label: 'Trình duyệt', onOpen: node => {
+          const supplier = node.querySelector('[name=supplier]');
           const lot = node.querySelector('[name=lot]');
-          lot.addEventListener('change', () => {
-            const source = lots.find(row => row.id === lot.value)?.source;
-            if (source) node.querySelector('[name=supplier]').value = source;
-          });
+          const area = node.querySelector('[name=area]');
+          const quantity = node.querySelector('[name=quantity]');
+          const sources = () => availableLots.find(row => row.id === lot.value)?.sources || [];
+          area.onchange = () => {
+            const source = sources().find(row => row.area === area.value);
+            if (source) {
+              quantity.max = source.available;
+              if (Number(quantity.value) > source.available) quantity.value = source.available;
+            } else {
+              quantity.removeAttribute('max');
+            }
+          };
+          lot.onchange = () => {
+            const choices = sources().map(row => [row.area, row.position + ' · ' + fmtArea(row.area) + ' · Còn ' + vn(row.available)]);
+            setChoices(area, choices.length === 1 ? choices : [['', lot.value ? 'Chọn vị trí xuất' : 'Chọn lô hàng trước'], ...choices], '');
+            area.onchange();
+          };
+          const updateLots = () => {
+            const eligible = isDisposal ? availableLots : availableLots.filter(row => row.supplier === supplier.value);
+            const prompt = supplier && !supplier.value ? 'Chọn nhà cung cấp trước' : eligible.length ? 'Chọn lô hàng' : 'Không có lô có thể xuất';
+            setChoices(lot, optionsOf(eligible, prompt, row => row.id + ' · ' + lookup(products, row.product) + ' · EXP ' + dateFmt(row.expiry)));
+            lot.onchange();
+          };
+          if (supplier) supplier.onchange = updateLots;
+          updateLots();
         } });
       },
       detail(i) {
         const row = vm.data.rows[i];
-        docDialog('Chi tiết ' + row.id, detailPairs([['Mã lô', row.lot], ['Vị trí', fmtArea(row.area)], ['Số lượng', vn(row.quantity)],
+        docDialog('Chi tiết ' + row.id, detailPairs([
           ['Giá trị ước tính', currency(row.value)], ['Trạng thái', statusNames[row.status]], ['Người lập', row.by], ['Người duyệt', row.approver],
           ['Lý do', row.reason], ['Ghi chú duyệt', row.approvalNote || '—'], ['Chứng từ xuất', row.execution || '—'],
           ...(row.supplier ? [['Nhà cung cấp', lookup(vm.data.suppliers, row.supplier)]] : []),
           ...(row.credits ? [['Cấn trừ công nợ NCC', currency(row.credited) + (row.credits.length ? ' · ' + row.credits.map(item => item.receipt + ' ' +
-            currency(item.value)).join(', ') : '')], ['Chưa cấn trừ (NCC hoàn tiền)', currency(row.uncredited)]] : [])]));
+            currency(item.value)).join(', ') : '')], ['Chưa cấn trừ (NCC hoàn tiền)', currency(row.uncredited)]] : [])]) + issueDetails(row));
       },
       approve(i) { decisionForm('Xét duyệt ' + title, module + '.approve', vm.data.rows[i].id); },
       execute(i) {
-        confirmAction('Xác nhận xuất hàng', 'Khi xác nhận, số lượng thực xuất sẽ được trừ khỏi tồn của lô đã duyệt.' + (isDisposal ? ''
-          : ' Giá trị hàng trả ' + currency(vm.data.rows[i].value) + ' được cấn trừ vào công nợ ' + lookup(vm.data.suppliers, vm.data.rows[i].supplier) + '.'), module + '.execute',
-          { id: vm.data.rows[i].id }, { reason: 'Mã chứng từ / minh chứng bàn giao', label: 'Xác nhận xuất' });
+        const row = vm.data.rows[i];
+        // Mục 4.3.14: bàn giao hàng trả NCC thì giá trị hàng trả được cấn trừ công nợ (QT-11).
+        ask('Xác nhận xuất hàng', issueDetails(row) + (isDisposal ? '' : info('Giá trị hàng trả ' + currency(row.value) + ' được cấn trừ vào công nợ ' +
+          lookup(vm.data.suppliers, row.supplier) + '.')) + fields(textArea('Mã chứng từ / minh chứng bàn giao', 'reason')),
+          module + '.execute', values => ({ id: row.id, ...values }), { label: 'Xác nhận xuất' });
       }
     }
   };

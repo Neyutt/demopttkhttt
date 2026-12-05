@@ -8,10 +8,16 @@ const roles = {
   accountant: 'Kế toán', service: 'Nhân viên CSKH'
 };
 
+const countPermissionRoles = {
+  'counts.review': 'accountant',
+  'counts.enter': 'warehouse',
+  'counts.approve': 'manager'
+};
+
 const defaults = {
   admin: ['dashboard', 'users', 'audit'],
   manager: ['dashboard', 'catalog', 'catalog.write', 'scales', 'planogram', 'planogram.write',
-    'stock', 'receipts', 'fefo', 'counts', 'counts.review', 'disposal', 'disposal.approve',
+    'stock', 'receipts', 'fefo', 'counts', 'counts.approve', 'disposal', 'disposal.approve',
     'supplierReturns', 'supplierReturns.approve', 'suppliers', 'proposals', 'po', 'po.approve',
     'markdown', 'markdown.write', 'promotions', 'promotions.write', 'crossSell', 'crossSell.write',
     'members', 'complaints', 'complaints.approve', 'finance', 'finance.approve',
@@ -38,6 +44,7 @@ const rights = {
   receipts: 'Xem phiếu nhập', 'receipts.create': 'Nhập kho theo lô',
   fefo: 'Xem lệnh FEFO', 'fefo.pick': 'Lập lệnh và lấy hàng', 'fefo.shelve': 'Xác nhận xếp kệ',
   counts: 'Xem phiếu kiểm kê', 'counts.enter': 'Nhập kiểm đếm mù', 'counts.review': 'Lập và đối soát kiểm kê',
+  'counts.approve': 'Phê duyệt điều chỉnh tồn kho',
   disposal: 'Xem biên bản xuất hủy', 'disposal.create': 'Lập biên bản xuất hủy',
   'disposal.approve': 'Duyệt xuất hủy', 'disposal.execute': 'Thực hiện xuất hủy',
   supplierReturns: 'Xem phiếu trả NCC', 'supplierReturns.create': 'Lập phiếu trả NCC',
@@ -140,7 +147,8 @@ function seed() {
     ['SP008-01', 'SP008', 4, 8, 500, 'KHO-B02-T1', 'KE-D04-T2'],
     ['SP009-01', 'SP009', 4, 10, 2, 'KHO-A01-T1', 'KE-D01-T1']
   ].map(([batch, product, storage, floor, due, location, shelf]) => ({
-    id: 'LOT-' + batch, product, storage, floor, expiry: day(due), manufactured: day(-25), location, shelf, version: 1
+    id: 'LOT-' + batch, product, supplier: products.find(row => row.id === product).supplier,
+    storage, floor, expiry: day(due), manufactured: day(-25), location, shelf, version: 1
   }));
   const tiers = [
     ['Đồng', 0, 1], ['Bạc', 5000000, 2], ['Vàng', 15000000, 3], ['Kim Cương', 30000000, 5]
@@ -253,8 +261,15 @@ function openStore() {
   };
   const data = fillOrderVat(fillSupplierCategories(fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : seed()));
   data.notifications ||= [];
+  if (data.permissions.manager.includes('counts.review') && !data.permissions.manager.includes('counts.approve')) {
+    data.permissions.manager.push('counts.approve');
+  }
+  for (const [role, permissions] of Object.entries(data.permissions)) {
+    data.permissions[role] = permissions.filter(permission => !Object.hasOwn(countPermissionRoles, permission) ||
+      countPermissionRoles[permission] === role);
+  }
   if (!fs.existsSync(file)) save(data);
   return { data, save };
 }
 
-module.exports = { roles, rights, demo, demoPassword, day, now, vietnamDate, id, daysLeft, sum, qty, available, passwordHash, verifyPassword, openStore };
+module.exports = { roles, rights, countPermissionRoles, demo, demoPassword, day, now, vietnamDate, id, daysLeft, sum, qty, available, passwordHash, verifyPassword, openStore };

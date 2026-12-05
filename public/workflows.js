@@ -730,7 +730,7 @@ const permissionGroups = [
   ['Tổng quan', ['dashboard']],
   ['Bán hàng', ['pos', 'invoices', 'returns', 'returns.create', 'returns.approve', 'shifts', 'shifts.operate', 'shifts.reconcile']],
   ['Hàng hóa & Kho', ['catalog', 'catalog.write', 'stock', 'receipts', 'receipts.create', 'planogram', 'planogram.write',
-    'fefo', 'fefo.pick', 'fefo.shelve', 'counts', 'counts.enter', 'counts.review',
+    'fefo', 'fefo.pick', 'fefo.shelve', 'counts', 'counts.enter', 'counts.review', 'counts.approve',
     'disposal', 'disposal.create', 'disposal.approve', 'disposal.execute',
     'supplierReturns', 'supplierReturns.create', 'supplierReturns.approve', 'supplierReturns.execute', 'scales', 'scales.sync']],
   ['Mua hàng & Tài chính', ['suppliers', 'suppliers.write', 'proposals', 'proposals.write', 'po', 'po.approve', 'po.send',
@@ -753,7 +753,7 @@ screens.users = {
   handlers: {
     create: () => accountForm(), edit: i => accountForm(vm.data.rows[i]),
     permissions(i) {
-      const { roles, rights, permissions } = vm.data;
+      const { roles, rights, permissions, countPermissionRoles } = vm.data;
       const [role, title] = Object.entries(roles)[i];
       const original = permissions[role];
       const canEdit = can('users.write') && role !== 'admin' && (vm.user.role === 'admin' || role !== 'manager');
@@ -762,8 +762,9 @@ screens.users = {
       const groups = [...permissionGroups, ...(extraKeys.length ? [['Khác', extraKeys]] : [])];
       const renderItem = key => {
         const checked = original.includes(key);
+        const requiredRole = countPermissionRoles?.[key];
         const disabled = !canEdit || key === 'dashboard' || key === 'users.write' && (role !== 'manager' || vm.user.role !== 'admin') ||
-          vm.user.role !== 'admin' && !can(key) && !checked;
+          requiredRole && requiredRole !== role || vm.user.role !== 'admin' && !can(key) && !checked;
         return renderTemplate('permission-checkbox', { key, label: rights[key], checked, disabled });
       };
       const content = groups.map(([group, keys]) => {
@@ -791,7 +792,9 @@ const operationLabels = {
   'catalog.category': 'Cập nhật danh mục', 'catalog.product': 'Cập nhật giá & sản phẩm', 'scales.sync': 'Đồng bộ PLU',
   'planogram.save': 'Cập nhật vị trí', 'receipts.create': 'Nhập kho theo lô', 'receipts.incident': 'Ghi nhận hàng giao không đạt', 'fefo.generate': 'Lập lệnh châm FEFO',
   'fefo.pick': 'Xác nhận lấy hàng', 'fefo.shelve': 'Xác nhận xếp kệ', 'counts.create': 'Mở đợt kiểm kê',
-  'counts.enter': 'Gửi kiểm đếm mù', 'counts.review': 'Đối soát kiểm kê', 'disposal.create': 'Lập biên bản xuất hủy',
+  'counts.enter': 'Gửi kiểm đếm mù', 'counts.review': 'Đối soát kiểm kê', 'counts.submit': 'Gửi phiếu kiểm kê cho quản lý duyệt',
+  'counts.approve': 'Xét duyệt điều chỉnh tồn kho',
+  'disposal.create': 'Lập biên bản xuất hủy',
   'disposal.approve': 'Xét duyệt xuất hủy', 'disposal.execute': 'Xuất hủy', 'supplierReturns.create': 'Lập phiếu trả NCC',
   'supplierReturns.approve': 'Duyệt trả nhà cung cấp', 'supplierReturns.execute': 'Xuất trả nhà cung cấp',
   'proposals.generate': 'Tạo đề xuất Smart ROP', 'proposals.manual': 'Lập đề xuất thủ công', 'proposals.submit': 'Trình đơn PO',

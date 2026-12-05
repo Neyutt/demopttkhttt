@@ -1,4 +1,4 @@
-const { roles, rights, day, now, vietnamDate, id, daysLeft, sum, qty, available, passwordHash } = require('./store');
+const { roles, rights, countPermissionRoles, day, now, vietnamDate, id, daysLeft, sum, qty, available, passwordHash } = require('./store');
 
 const check = (condition, message, status = 400) => {
   if (!condition) throw Object.assign(new Error(message), { status });
@@ -82,6 +82,96 @@ function heldReservations(data) {
   }
   return reserved;
 }
+
+const stockAreas = ['storage', 'floor'];
+const lotPosition = (lot, area) => area === 'floor' ? lot.shelf : lot.location;
+const issueLines = row => row.lines || [row];
+const issueKey = (lot, area) => lot + '/' + area;
+
+function supplierLinks(data) {
+  const defaults = new Map(data.products.map(row => [row.id, row.supplier]));
+  const products = new Map(data.products.map(row => [row.id, new Set(row.supplier ? [row.supplier] : [])]));
+  const batchSources = new Map();
+  const lots = new Map(data.lots.map(row => [row.id, row]));
+  for (const receipt of data.receipts.filter(row => row.status === 'done' && row.supplier)) {
+    for (const line of receipt.lines.filter(row => row.quantity > 0)) {
+      products.get(line.product)?.add(receipt.supplier);
+      if (lots.get(line.batch)?.product !== line.product) continue;
+      const sources = batchSources.get(line.batch) || new Set();
+      sources.add(receipt.supplier);
+      batchSources.set(line.batch, sources);
+    }
+  }
+  return { products, lots: new Map(data.lots.map(lot => {
+    const sources = batchSources.get(lot.id);
+    const supplier = sources ? (sources.size === 1 ? sources.values().next().value : '') : defaults.get(lot.product);
+    return [lot.id, lot.supplier || supplier || ''];
+  })) };
+}
+
+function issueReservations(data, exclude) {
+  const held = heldReservations(data);
+  const outgoing = new Map();
+  for (const row of [...data.disposal, ...data.supplierReturns]) {
+    if (row.id === exclude || !['pending', 'approved'].includes(row.status)) continue;
+    for (const line of issueLines(row)) {
+      const key = issueKey(line.lot, line.area);
+      outgoing.set(key, qty((outgoing.get(key) || 0) + line.quantity));
+    }
+  }
+  return { held, outgoing };
+}
+
+function stockForIssue(lot, area, { held, outgoing }) {
+  return qty(lot[area] - (outgoing.get(issueKey(lot.id, area)) || 0) - (area === 'floor' ? held.get(lot.id) || 0 : 0));
+}
+
+function issuePosition(data, lot, area) {
+  const id = lotPosition(lot, area);
+  return data.positions.find(row => row.id === id && row.area === area)?.id;
+}
+
+function issueLots(data, user, suppliers) {
+  const reserved = issueReservations(data);
+  const areas = user?.role === 'floor' ? ['floor'] : stockAreas;
+  return data.lots.map(lot => {
+    const sources = areas.flatMap(area => {
+      const position = issuePosition(data, lot, area);
+      const available = stockForIssue(lot, area, reserved);
+      return position && available > 0 ? [{ area, position, available }] : [];
+    });
+    return { ...lot, ...(suppliers ? { supplier: suppliers.get(lot.id) } : {}), sources };
+  });
+}
+
+const storageOccupied = (data, position) => sum(data.lots.filter(row => row.location === position), row => row.storage);
+const activeCountStatuses = ['open', 'pending', 'recount', 'awaitingApproval'];
+const canOpenCount = (data, position) => active(position) && !data.counts.some(row => row.position === position.id &&
+  activeCountStatuses.includes(row.status));
+const lotsAt = (data, position) => data.lots.filter(lot => lotPosition(lot, position.area) === position.id);
+const countLines = (data, position) => lotsAt(data, position)
+  .map(lot => ({ lot: lot.id, product: lot.product, book: lot[position.area], version: lot.version, actual: null, reason: '' }));
+
+function countView(row, canReview) {
+  const { lines, returnNote, ...details } = row;
+  const showBook = canReview && !['open', 'recount'].includes(row.status);
+  return { ...details, ...(canReview && returnNote ? { returnNote } : {}), lines: lines.map(line => {
+    const { lot, product, actual, book, reason } = line;
+    return showBook ? { lot, product, actual, book, reason } : { lot, product, actual };
+  }) };
+}
+
+function countLots(data, row, message) {
+  const lots = new Map(lotsAt(data, { id: row.position, area: row.area }).map(lot => [lot.id, lot]));
+  const snapshots = new Map(row.lines.map(line => [line.lot, line]));
+  check([...lots.values()].every(lot => lot[row.area] === 0 || snapshots.has(lot.id)), message, 409);
+  return row.lines.map(line => {
+    const lot = lots.get(line.lot);
+    check(lot && lot.version === line.version && lot[row.area] === line.book, message, 409);
+    return lot;
+  });
+}
+
 const posProducts = (data, lots) => data.products.filter(active).map(({ cost, supplier, safety, rate, ...product }) => ({
   ...product, available: qty(sum(lots.filter(row => row.product === product.id && daysLeft(row.expiry) > 0), row => row.floor))
 }));
@@ -126,7 +216,9 @@ const views = {
       workload: {
         pos: perms.includes('pos') ? data.held.filter(row => row.cashier === user.id).length : undefined,
         fefo: perms.includes('fefo') ? data.transfers.filter(row => ['pending', 'picked'].includes(row.status)).length : undefined,
-        counts: perms.includes('counts') ? data.counts.filter(row => ['open', 'pending', 'recount'].includes(row.status)).length : undefined,
+        counts: perms.includes('counts') ? data.counts.filter(row => activeCountStatuses.includes(row.status)).length : undefined,
+        countApprovals: perms.includes('counts') && perms.includes('counts.approve') ?
+          data.counts.filter(row => row.status === 'awaitingApproval').length : undefined,
         po: perms.includes('po') ? data.purchaseOrders.filter(row => row.status === 'pending').length : undefined,
         finance: perms.includes('finance') ? data.payments.filter(row => row.status === 'pending').length : undefined,
         complaints: perms.includes('complaints') ? data.complaints.filter(row => row.status !== 'done').length : undefined,
@@ -147,22 +239,31 @@ const views = {
   scales: data => ({ products: data.products.filter(row => row.plu && active(row)).map(({ id, name, plu, units }) => ({ id, name, plu, units })), scale: data.scale }),
   stock: data => ({ lots: data.lots, products: productInfo(data), positions: simplePositions(data) }),
   planogram: data => ({ positions: data.positions, products: productInfo(data), lots: data.lots }),
-  // Màn hình nhập kho cần sức chứa và lượng đang chiếm của từng vị trí kho (ràng buộc R3) và nhóm hàng NCC cung cấp,
-  // để hiển thị trực quan ràng buộc ngay khi nhập liệu.
-  receipts: data => ({ receipts: data.receipts, products: productInfo(data),
-    suppliers: shortSuppliers(data).map(row => ({ ...row, categories: data.suppliers.find(item => item.id === row.id).categories || [] })),
-    positions: simplePositions(data), storage: data.positions.filter(row => row.area === 'storage').map(row => ({ id: row.id, product: row.product,
-      status: row.status, capacity: row.capacity, used: qty(sum(data.lots.filter(lot => lot.location === row.id), lot => lot.storage)) })),
-    orders: data.purchaseOrders.filter(row => ['sent', 'partial'].includes(row.status)) }),
-  fefo: data => ({ rows: data.transfers, products: productInfo(data), positions: simplePositions(data), needs: shelfNeeds(data) }),
-  counts(data, user) {
-    const reviewer = data.permissions[user.role].includes('counts.review');
-    return { rows: data.counts.map(row => ({ ...row, lines: row.lines.map(({ book, version, ...line }) =>
-      reviewer && !['open', 'recount'].includes(row.status) ? { ...line, book } : line) })),
-    products: productInfo(data), lots: simpleLots(data), positions: simplePositions(data) };
+  receipts(data) {
+    const links = supplierLinks(data);
+    const positions = data.positions.filter(row => row.area === 'storage' && active(row)).map(({ id, product, area, status, capacity }) => ({
+      id, product, area, status, free: qty(capacity - storageOccupied(data, id))
+    })).filter(row => row.free > 0);
+    // QT-06: form nhập kho hiện trực quan R3 (sức chứa, lượng đang chiếm từng vị trí kho) và nhóm hàng NCC cung cấp (Bảng 3.18).
+    const storage = data.positions.filter(row => row.area === 'storage').map(row => ({ id: row.id, product: row.product,
+      status: row.status, capacity: row.capacity, used: storageOccupied(data, row.id) }));
+    return { receipts: data.receipts, positions, storage,
+      suppliers: shortSuppliers(data).map(row => ({ ...row, categories: data.suppliers.find(item => item.id === row.id).categories || [] })),
+      products: productInfo(data).map(row => ({ ...row, suppliers: [...links.products.get(row.id)] })),
+      lots: data.lots.map(({ id, product, location, expiry, manufactured }) => ({ id, product, location, expiry, manufactured, supplier: links.lots.get(id) })),
+      orders: data.purchaseOrders.filter(row => ['sent', 'partial'].includes(row.status)) };
   },
-  disposal: data => ({ rows: data.disposal, lots: data.lots, products: productInfo(data) }),
-  supplierReturns: data => ({ rows: data.supplierReturns, lots: data.lots.map(lot => ({ ...lot, source: lotSource(data, lot).supplier })),
+  fefo: data => ({ rows: data.transfers, products: productInfo(data), positions: simplePositions(data), needs: shelfNeeds(data),
+    targets: [...new Set(fefoPlan(data).map(row => row.target))] }),
+  counts(data, user) {
+    const permissions = data.permissions[user.role];
+    const canReview = permissions.includes('counts.review') || permissions.includes('counts.approve');
+    return { rows: data.counts.map(row => countView(row, canReview)),
+    products: productInfo(data), lots: simpleLots(data), positions: simplePositions(data).filter(position =>
+      canOpenCount(data, position) && lotsAt(data, position).some(lot => lot[position.area] > 0)) };
+  },
+  disposal: (data, user) => ({ rows: data.disposal, lots: issueLots(data, user), products: productInfo(data) }),
+  supplierReturns: (data, user) => ({ rows: data.supplierReturns, lots: issueLots(data, user, supplierLinks(data).lots),
     products: productInfo(data), suppliers: shortSuppliers(data) }),
   suppliers: data => ({ rows: data.suppliers, categories: data.categories.map(({ id, name }) => ({ id, name })) }),
   // Màn hình đề xuất cần thêm nhóm hàng của từng NCC để lọc "Tính đề xuất ngay"; không đổi shortSuppliers dùng chung.
@@ -186,15 +287,18 @@ const views = {
   shifts: (data, user) => ({ rows: data.shifts.filter(row => user.role !== 'cashier' || row.cashier === user.id).map(row => shiftDetails(data, row)) }),
   reports: data => ({ invoices: reportInvoices(data), products: productInfo(data), members: data.members, tiers: data.tiers,
     returns: data.returns.filter(row => row.status === 'done'), lots: data.lots, stockEvents: data.audit
-      .filter(row => /^(receipts|fefo|counts|disposal|supplierReturns)\./.test(row.action)).map(({ date, action, record }) => ({ date, action, record })) }),
-  users: data => ({ rows: secureUsers(data.users), permissions: data.permissions, roles, rights }),
+      .filter(row => /^(receipts|fefo|disposal|supplierReturns)\./.test(row.action) ||
+        ['counts.review', 'counts.approve'].includes(row.action) && row.next?.status === 'done')
+      .map(({ date, action, record }) => ({ date, action, record })) }),
+  users: data => ({ rows: secureUsers(data.users), permissions: data.permissions, roles, rights, countPermissionRoles }),
   audit: data => ({ rows: data.audit })
 };
 
 function shelfNeeds(data) {
   return data.positions.filter(row => row.area === 'floor' && row.product && active(row)).map(row => ({
     position: row.id, product: row.product, current: qty(sum(data.lots.filter(lot => lot.shelf === row.id && daysLeft(lot.expiry) > 0), lot => lot.floor)),
-    min: row.min, max: row.max
+    occupied: qty(sum(data.lots.filter(lot => lot.shelf === row.id), lot => lot.floor)),
+    min: row.min, max: row.max, capacity: row.capacity
   })).filter(row => row.current <= row.min);
 }
 
@@ -205,8 +309,8 @@ const DEFAULT_VAT_PERCENT = 10;
 
 const supplierOf = (data, product) => data.suppliers.find(row => row.id === product.supplier && active(row));
 // Chỉ trừ phiếu xuất hủy của lô còn hạn: lô hết hạn đã bị loại khỏi tồn khả dụng từ trước.
-const pendingDisposal = (data, product) => sum(data.disposal.filter(row => row.status === 'pending' &&
-  data.lots.some(lot => lot.id === row.lot && lot.product === product && daysLeft(lot.expiry) > 0)), row => row.quantity);
+const pendingDisposal = (data, product) => sum(data.disposal.filter(row => row.status === 'pending').flatMap(issueLines)
+  .filter(line => data.lots.some(lot => lot.id === line.lot && lot.product === product && daysLeft(lot.expiry) > 0)), line => line.quantity);
 const orderTotal = (lines, vatPercent, shipping) => {
   const subtotal = Math.round(sum(lines, line => line.quantity * line.cost));
   const vat = Math.round(subtotal * vatPercent / 100);
@@ -337,6 +441,12 @@ register('catalog.product', 'catalog.write', (data, args) => {
   const name = str(args.name, 'Tên sản phẩm');
   const scaleDirty = Boolean(plu || existing?.plu) && (!existing || existing.plu !== plu || existing.name !== name ||
     existing.status !== state || existing.units[0]?.name !== units[0].name || existing.units[0]?.price !== units[0].price);
+  if (existing && existing.supplier !== args.supplier) {
+    const { lots } = supplierLinks(data);
+    for (const lot of data.lots.filter(row => row.product === existing.id && !row.supplier)) {
+      if (lots.get(lot.id)) lot.supplier = lots.get(lot.id);
+    }
+  }
   const savedProduct = edit(data.products, args, { name, brand: str(args.brand, 'Thương hiệu', false),
     category: args.category, supplier: args.supplier, plu, units, status: state, safety: amount(args.safety, 'Tồn an toàn', 0),
     rate: amount(args.rate, 'Tốc độ bán', 0), cost: money(args.cost, 'Giá vốn'), markdown: args.markdown === true,
@@ -427,6 +537,7 @@ register('receipts.create', 'receipts.create', (data, args, user) => {
       '": chỉ nhập được đơn đã gửi NCC hoặc đang nhập một phần.', 409);
     check(po.supplier === supplier.id, 'Đơn ' + poRef(po) + ' thuộc nhà cung cấp khác.');
   }
+  const { lots: suppliersByLot } = supplierLinks(data);
   const lines = list(args.lines, 'Chi tiết lô hàng').map((line, index) => onLine(index, line?.product, () => {
     const product = find(data.products, line.product, 'Sản phẩm');
     check(active(product), product.name + ' đang ngừng kinh doanh.');
@@ -456,7 +567,7 @@ register('receipts.create', 'receipts.create', (data, args, user) => {
     const reason = str(line.reason, quantity !== declared ? 'Lý do chênh lệch (thực nhận ' + quantity + ' ≠ chứng từ ' + declared + ')'
       : 'Lý do đơn giá khác giá PO ' + ordered?.cost, quantity !== declared || priceChanged);
     // Ràng buộc R3 (Bảng 3.37): tổng tồn tại một vị trí không vượt sức chứa tối đa.
-    const occupied = qty(sum(data.lots.filter(row => row.location === place.id), row => row.storage));
+    const occupied = storageOccupied(data, place.id);
     check(qty(occupied + quantity) <= place.capacity, 'Vị trí ' + place.id + ' còn trống ' + qty(place.capacity - occupied) + '/' +
       place.capacity + ', không đủ chứa ' + quantity + '. Chọn vị trí khác hoặc tách lô.');
     const existing = data.lots.find(row => row.id === batch);
@@ -464,10 +575,13 @@ register('receipts.create', 'receipts.create', (data, args, user) => {
       existing.manufactured === manufactured), 'Mã lô ' + batch + ' đã có (' + (existing?.product || '') + ', vị trí ' +
       (existing?.location || '') + ', NSX ' + (existing?.manufactured || '') + ', HSD ' + (existing?.expiry || '') +
       ') khác thông tin đang nhập. Kiểm tra lại mã lô trên bao bì.');
+    // Lô đã có chỉ được nhập thêm từ đúng nhà cung cấp đã giao lô (để xuất trả và cấn trừ công nợ đúng NCC).
+    if (existing) check((existing.supplier || suppliersByLot.get(batch)) === supplier.id, 'Mã lô thuộc nhà cung cấp khác hoặc chưa xác định được ' +
+      'nguồn nhập: lô ' + batch + ' không phải của ' + supplier.name + '.');
     if (ordered) ordered.received = qty(ordered.received + quantity);
-    if (existing) tracked(existing, 'storage', quantity);
-    else data.lots.push({ id: batch, product: product.id, location: place.id, shelf: '', expiry, manufactured, storage: quantity, floor: 0,
-      received: day(), version: 1 });
+    if (existing) { existing.supplier = supplier.id; tracked(existing, 'storage', quantity); }
+    else data.lots.push({ id: batch, product: product.id, supplier: supplier.id, location: place.id, shelf: '', expiry, manufactured,
+      storage: quantity, floor: 0, received: day(), version: 1 });
     return { product: product.id, batch, quantity, declared, cost, reason, location: place.id, expiry, manufactured };
   }));
   // Nhập theo PO làm đổi lượng còn lại của đơn: tăng phiên bản để thao tác đóng đơn mở từ trước bị khóa lạc quan chặn.
@@ -499,38 +613,49 @@ register('receipts.incident', 'receipts.create', (data, args, user) => {
   return record;
 });
 
-register('fefo.generate', 'fefo.pick', (data, args, user) => {
-  const needs = shelfNeeds(data).filter(row => !data.transfers.some(order => ['pending', 'picked'].includes(order.status) &&
+function fefoPlan(data, position) {
+  const needs = shelfNeeds(data).filter(row => (!position || row.position === position) &&
+    !data.transfers.some(order => ['pending', 'picked'].includes(order.status) &&
     order.lines.some(line => line.target === row.position)));
+  const storage = new Set(data.positions.filter(row => row.area === 'storage' && active(row)).map(row => row.id));
+  const outgoing = issueReservations(data);
   const lines = [];
   const reserved = new Map();
   for (const order of data.transfers.filter(row => row.status === 'pending')) {
     for (const line of order.lines) reserved.set(line.lot, (reserved.get(line.lot) || 0) + line.quantity);
   }
   for (const need of needs) {
-    let remaining = qty(need.max - need.current);
-    const lots = data.lots.filter(row => row.product === need.product && row.storage > 0 && daysLeft(row.expiry) > 0)
+    let remaining = qty(Math.min(need.max - need.current, need.capacity - need.occupied));
+    const lots = data.lots.filter(row => row.product === need.product && storage.has(row.location) && daysLeft(row.expiry) > 0 &&
+      (!row.floor || row.shelf === need.position))
       .sort((a, b) => a.expiry.localeCompare(b.expiry) || a.location.localeCompare(b.location));
     for (const lot of lots) {
-      const quantity = qty(Math.min(remaining, Math.max(0, lot.storage - (reserved.get(lot.id) || 0))));
+      const quantity = qty(Math.min(remaining, stockForIssue(lot, 'storage', outgoing) - (reserved.get(lot.id) || 0)));
       if (quantity <= 0) continue;
       lines.push({ lot: lot.id, product: lot.product, expiry: lot.expiry, origin: lot.location, target: need.position, quantity });
       reserved.set(lot.id, (reserved.get(lot.id) || 0) + quantity);
       remaining = qty(remaining - quantity);
     }
   }
+  return lines.sort((a, b) => a.origin.localeCompare(b.origin) || a.target.localeCompare(b.target) || a.expiry.localeCompare(b.expiry));
+}
+
+register('fefo.generate', 'fefo.pick', (data, args, user) => {
+  const lines = fefoPlan(data, args.position);
   check(lines.length, 'Hiện chưa có kệ thiếu hàng có thể bổ sung từ kho.');
-  lines.sort((a, b) => a.origin.localeCompare(b.origin) || a.target.localeCompare(b.target) || a.expiry.localeCompare(b.expiry));
   return post(data.transfers, 'FEFO', { lines, status: 'pending', by: user.id });
 });
 
 register('fefo.pick', 'fefo.pick', (data, args, user) => {
   const row = find(data.transfers, args.id, 'Lệnh châm hàng');
   ensureStatus(row, 'pending');
+  const reserved = issueReservations(data);
   row.lines.forEach((line, index) => {
     const lot = find(data.lots, line.lot, 'Lô hàng');
     line.picked = amount(args.quantities?.[index], 'Lượng thực lấy', 0);
     check(line.picked <= line.quantity && (line.picked === 0 || daysLeft(lot.expiry) > 0), 'Lượng lấy vượt yêu cầu hoặc lô đã hết hạn.');
+    check(!line.picked || (lot.location === line.origin && line.picked <= stockForIssue(lot, 'storage', reserved)),
+      'Vị trí hoặc tồn có thể lấy của lô đã thay đổi.', 409);
     line.pickReason = str(args.reasons?.[index], 'Lý do chênh lệch', line.picked !== line.quantity);
     tracked(lot, 'storage', -line.picked);
   });
@@ -557,48 +682,94 @@ register('fefo.shelve', 'fefo.shelve', (data, args, user) => {
 });
 
 register('counts.create', 'counts.review', (data, args, user) => {
-  const position = find(data.positions, args.position, 'Vị trí');
-  check(!data.counts.some(row => row.position === position.id && ['open', 'pending', 'recount'].includes(row.status)), 'Vị trí này đã có đợt kiểm kê.');
-  const lines = data.lots.filter(row => position.area === 'floor' ? row.shelf === position.id : row.location === position.id)
-    .map(row => ({ lot: row.id, product: row.product, book: row[position.area], version: row.version, actual: null, reason: '' }));
-  check(lines.length, 'Vị trí này chưa có lô để kiểm kê.');
-  return post(data.counts, 'KK', { position: position.id, area: position.area, lines, status: 'open', by: user.id });
+  const source = args.sourceCount ? find(data.counts, args.sourceCount, 'Phiếu kiểm kê') : null;
+  if (source) {
+    check(source.status === 'done' && !source.approver, 'Chỉ có thể mở lại từ phiếu đã chốt theo luồng cũ.');
+  }
+  const position = find(data.positions, source?.position || args.position, 'Vị trí');
+  check(canOpenCount(data, position), 'Vị trí đã ngừng hoạt động hoặc có đợt kiểm kê chưa hoàn tất.');
+  const lines = countLines(data, position);
+  check(lines.some(line => line.book > 0), 'Vị trí này chưa có lô còn tồn để kiểm kê.');
+  return post(data.counts, 'KK', { position: position.id, area: position.area, lines, status: 'open', by: user.id,
+    version: 1, ...(source ? { sourceCount: source.id } : {}) });
 });
 
 register('counts.enter', 'counts.enter', (data, args, user) => {
   const row = find(data.counts, args.id, 'Phiếu kiểm kê');
   ensureStatus(row, 'open', 'recount');
-  row.lines.forEach((line, index) => { line.actual = amount(args.quantities?.[index], 'Lượng thực đếm', 0); });
-  return Object.assign(row, { status: 'pending', counter: user.id });
+  checkVersion(row, args.version, 'Phiếu kiểm kê');
+  row.lines = row.lines.map((line, index) => ({ ...line, actual: amount(args.quantities?.[index], 'Lượng thực đếm', 0) }));
+  Object.assign(row, { status: 'pending', counter: user.id, version: (row.version || 1) + 1 });
+  notify(data, 'accountant', 'Phiếu kiểm kê ' + row.id + ' đã có kết quả kiểm đếm và đang chờ đối soát.', row.id);
+  return countView(row, false);
 });
 
-register('counts.review', 'counts.review', (data, args, user) => {
+function submitCount(data, args, user) {
   const row = find(data.counts, args.id, 'Phiếu kiểm kê');
   ensureStatus(row, 'pending');
-  if (args.decision === 'recount') {
-    row.note = str(args.reason, 'Yêu cầu kiểm đếm lại');
-    for (const line of row.lines) {
-      const lot = find(data.lots, line.lot, 'Lô hàng');
-      Object.assign(line, { book: lot[row.area], version: lot.version, actual: null });
-    }
-    return Object.assign(row, { status: 'recount' });
-  }
-  for (const [index, line] of row.lines.entries()) {
-    const lot = find(data.lots, line.lot, 'Lô hàng');
-    check(lot.version === line.version, 'Tồn kho đã biến động. Hãy yêu cầu kiểm đếm lại.', 409);
-    const difference = qty(line.actual - line.book);
-    line.reason = str(args.reasons?.[index], 'Giải trình chênh lệch của ' + line.lot, difference !== 0);
-    if (difference) tracked(lot, row.area, difference);
-  }
-  return Object.assign(row, { status: 'done', reviewer: user.id });
+  checkVersion(row, args.version, 'Phiếu kiểm kê');
+  countLots(data, row, 'Tồn kho đã biến động. Hãy yêu cầu kiểm đếm lại.');
+  row.lines = row.lines.map((line, index) => ({ ...line,
+    reason: str(args.reasons?.[index], 'Giải trình chênh lệch của ' + line.lot, qty(line.actual - line.book) !== 0) }));
+  delete row.returnNote;
+  notify(data, 'manager', 'Phiếu kiểm kê ' + row.id + ' đang chờ phê duyệt điều chỉnh tồn kho.', row.id);
+  return Object.assign(row, { status: 'awaitingApproval', reviewer: user.id, submittedAt: now(), version: (row.version || 1) + 1 });
+}
+
+register('counts.submit', 'counts.review', submitCount);
+
+register('counts.review', 'counts.review', (data, args, user) => {
+  const decision = select(args.decision, ['submit', 'done', 'recount'], 'Kết quả đối soát');
+  // Các giao diện cũ gửi "done" hoặc "submit" qua counts.review.
+  if (decision !== 'recount') return submitCount(data, args, user);
+
+  const row = find(data.counts, args.id, 'Phiếu kiểm kê');
+  ensureStatus(row, 'pending');
+  checkVersion(row, args.version, 'Phiếu kiểm kê');
+  const note = str(args.reason, 'Yêu cầu kiểm đếm lại');
+  const lines = countLines(data, { id: row.position, area: row.area });
+  delete row.returnNote;
+  delete row.reviewer;
+  delete row.counter;
+  delete row.submittedAt;
+  Object.assign(row, { lines, note, status: 'recount', version: (row.version || 1) + 1 });
+  notify(data, 'warehouse', 'Phiếu kiểm kê ' + row.id + ' cần kiểm đếm lại.', row.id);
+  return row;
 });
 
-// Nguồn của một lô: phiếu nhập đã ghi lô này (NCC, đơn giá nhập); lô dữ liệu mẫu chưa có phiếu thì lấy NCC chính của sản phẩm.
+register('counts.approve', 'counts.approve', (data, args, user) => {
+  const row = find(data.counts, args.id, 'Phiếu kiểm kê');
+  ensureStatus(row, 'awaitingApproval');
+  checkVersion(row, args.version, 'Phiếu kiểm kê');
+  const version = (row.version || 1) + 1;
+  const decision = select(args.decision, ['approve', 'return'], 'Quyết định');
+  if (decision === 'return') {
+    row.returnNote = str(args.reason, 'Lý do trả về đối soát');
+    notify(data, 'accountant', 'Quản lý đã trả phiếu kiểm kê ' + row.id + ' về để đối soát lại.', row.id);
+    return Object.assign(row, { status: 'pending', version });
+  }
+  const lots = countLots(data, row, 'Tồn kho đã biến động. Hãy trả phiếu về kế toán để yêu cầu kiểm đếm lại.');
+  const reserved = issueReservations(data);
+  const adjustments = row.lines.map((line, index) => {
+    const lot = lots[index];
+    const difference = qty(line.actual - line.book);
+    check(difference >= 0 || qty(stockForIssue(lot, row.area, reserved) + difference) >= 0,
+      'Lô ' + line.lot + ' có lượng hàng đang giữ vượt số thực đếm. Hãy xử lý lượng đang giữ trước khi duyệt.', 409);
+    return { lot, difference };
+  });
+  for (const { lot, difference } of adjustments) {
+    if (difference) tracked(lot, row.area, difference);
+  }
+  return Object.assign(row, { status: 'done', approver: user.id, approvedAt: now(), version });
+});
+
+// Phiếu nhập và đơn giá nhập của một lô (để tính giá trị hàng trả và ưu tiên cấn trừ đúng phiếu); lô dữ liệu mẫu chưa có
+// phiếu nhập thì lấy giá vốn sản phẩm. NCC nguồn của lô do supplierLinks quyết định.
 function lotSource(data, lot) {
   const product = data.products.find(row => row.id === lot.product);
   const receipt = data.receipts.find(row => !row.incident && (row.lines || []).some(line => line.batch === lot.id));
   const line = receipt?.lines.find(item => item.batch === lot.id);
-  return { supplier: receipt?.supplier || product?.supplier || '', receipt: receipt?.id || '', cost: line ? line.cost : product?.cost || 0 };
+  return { receipt: receipt?.id || '', cost: line ? line.cost : product?.cost || 0 };
 }
 
 // Mục 4.3.14: kho bàn giao hàng trả thực tế thì cấn trừ công nợ NCC. Trừ vào dư nợ phiếu nhập để công nợ NCC luôn bằng tổng dư nợ
@@ -606,9 +777,11 @@ function lotSource(data, lot) {
 function creditSupplier(data, row) {
   const supplier = find(data.suppliers, row.supplier, 'Nhà cung cấp');
   const held = id => data.payments.find(payment => payment.status === 'pending' && payment.lines.some(line => line.receipt === id));
-  const source = lotSource(data, { id: row.lot, product: data.lots.find(lot => lot.id === row.lot)?.product }).receipt;
+  // Phiếu trả có thể gồm nhiều lô (issueLines): ưu tiên các phiếu nhập đã nhập chính những lô này.
+  const sources = new Set(issueLines(row).map(line => lotSource(data, data.lots.find(lot => lot.id === line.lot) || { id: line.lot }).receipt)
+    .filter(Boolean));
   const open = data.receipts.filter(receipt => receipt.supplier === supplier.id && receipt.total > receipt.paid)
-    .sort((a, b) => Boolean(held(a.id)) - Boolean(held(b.id)) || (b.id === source) - (a.id === source) || a.due.localeCompare(b.due));
+    .sort((a, b) => Boolean(held(a.id)) - Boolean(held(b.id)) || sources.has(b.id) - sources.has(a.id) || a.due.localeCompare(b.due));
   let left = row.value;
   const credits = [];
   for (const receipt of open) {
@@ -629,39 +802,61 @@ function creditSupplier(data, row) {
 }
 
 for (const [module, prefix] of [['disposal', 'XH'], ['supplierReturns', 'TRN']]) {
+  const isReturn = module === 'supplierReturns';
   register(module + '.create', module + '.create', (data, args, user) => {
-    const lot = find(data.lots, args.lot, 'Lô hàng');
-    const area = select(args.area, ['storage', 'floor'], 'Khu vực');
-    const quantity = amount(args.quantity, 'Số lượng');
-    check((user.role !== 'floor' || area === 'floor') && lot[area] >= quantity, 'Số lượng hoặc khu vực không hợp lệ.');
-    const product = find(data.products, lot.product);
-    let supplier = '', cost = product.cost;
-    if (module === 'supplierReturns') {
-      // Chỉ trả hàng cho đúng NCC đã giao lô này; giá trị trả theo đơn giá nhập để cấn trừ công nợ đúng số.
-      const picked = find(data.suppliers, args.supplier, 'Nhà cung cấp');
-      const source = lotSource(data, lot);
-      check(picked.id === source.supplier, 'Lô ' + lot.id + ' do ' + (data.suppliers.find(row => row.id === source.supplier)?.name || 'nhà cung cấp khác') +
-        ' giao' + (source.receipt ? ' (phiếu nhập ' + source.receipt + ')' : '') + '; chỉ trả lại cho đúng nhà cung cấp này.');
-      supplier = picked.id;
-      cost = source.cost;
-    }
-    return post(data[module], prefix, { lot: lot.id, area, quantity, supplier, status: 'pending',
-      reason: str(args.reason, 'Lý do'), value: Math.round(quantity * cost), by: user.id });
+    const supplier = isReturn ? find(data.suppliers, args.supplier, 'Nhà cung cấp').id : '';
+    const suppliersByLot = isReturn ? supplierLinks(data).lots : null;
+    const reserved = issueReservations(data);
+    const seen = new Set();
+    const lines = list(args.lines ?? [args], 'Chi tiết xuất hàng').map(input => {
+      const lot = find(data.lots, input.lot, 'Lô hàng');
+      const owner = isReturn ? suppliersByLot.get(lot.id) : '';
+      check(!isReturn || owner === supplier, 'Lô ' + lot.id + ' không thuộc nhà cung cấp đã chọn' + (owner ? ': lô do ' +
+        (data.suppliers.find(row => row.id === owner)?.name || owner) + ' giao' : '') + '; chỉ trả lại cho đúng nhà cung cấp đã giao lô.');
+      const area = select(input.area, stockAreas, 'Khu vực');
+      const position = issuePosition(data, lot, area);
+      check(position && (input.position === undefined || input.position === position), 'Vị trí xuất không khớp với lô ' + lot.id + '.');
+      const quantity = amount(input.quantity, 'Số lượng');
+      check((user.role !== 'floor' || area === 'floor') && stockForIssue(lot, area, reserved) >= quantity,
+        'Số lượng hoặc khu vực không hợp lệ.');
+      const key = issueKey(lot.id, area);
+      check(!seen.has(key), 'Lô và vị trí xuất bị chọn trùng.');
+      seen.add(key);
+      // Hàng trả NCC tính theo đơn giá nhập của lô để cấn trừ công nợ đúng số (mục 4.3.14); xuất hủy theo giá vốn sản phẩm.
+      const cost = isReturn ? lotSource(data, lot).cost : find(data.products, lot.product).cost;
+      return { lot: lot.id, area, position, quantity, value: Math.round(quantity * cost) };
+    });
+    return post(data[module], prefix, { ...(args.lines ? { lines } : lines[0]), supplier, status: 'pending',
+      reason: str(args.reason, 'Lý do'), value: sum(lines, line => line.value), by: user.id });
   });
   register(module + '.approve', module + '.approve', (data, args, user) => {
     const row = find(data[module], args.id);
     ensureStatus(row, 'pending');
     check(row.by !== user.id, 'Người lập không được tự duyệt chứng từ.', 403);
     const decision = select(args.decision, ['approved', 'rejected'], 'Quyết định');
+    if (isReturn && decision === 'approved') {
+      const { lots } = supplierLinks(data);
+      check(row.supplier && issueLines(row).every(line => lots.get(line.lot) === row.supplier),
+        'Phiếu có lô thuộc nhà cung cấp khác hoặc chưa rõ nguồn nhập.');
+    }
     return Object.assign(row, { status: decision, approver: user.id, approvalNote: str(args.reason, 'Lý do từ chối', decision === 'rejected') });
   });
   register(module + '.execute', module + '.execute', (data, args, user) => {
     const row = find(data[module], args.id);
     ensureStatus(row, 'approved');
-    const lot = find(data.lots, row.lot, 'Lô hàng');
-    tracked(lot, row.area, -row.quantity);
+    const suppliersByLot = isReturn ? supplierLinks(data).lots : null;
+    const reserved = issueReservations(data, row.id);
+    for (const line of issueLines(row)) {
+      const lot = find(data.lots, line.lot, 'Lô hàng');
+      check(!isReturn || (row.supplier && suppliersByLot.get(lot.id) === row.supplier), 'Lô ' + lot.id + ' không thuộc nhà cung cấp trên phiếu.', 409);
+      const position = issuePosition(data, lot, line.area);
+      check(position && (!line.position || line.position === position), 'Vị trí xuất của lô ' + lot.id + ' đã thay đổi.', 409);
+      check(stockForIssue(lot, line.area, reserved) >= line.quantity, 'Tồn có thể xuất của lô ' + lot.id + ' đã thay đổi.', 409);
+      tracked(lot, line.area, -line.quantity);
+    }
     Object.assign(row, { status: 'done', execution: str(args.reason, 'Chứng từ / minh chứng thực hiện'), executor: user.id, executedAt: now() });
-    return module === 'supplierReturns' ? Object.assign(row, creditSupplier(data, row)) : row;
+    // Mục 4.3.14: bàn giao hàng trả thực tế thì cấn trừ công nợ NCC (QT-11).
+    return isReturn ? Object.assign(row, creditSupplier(data, row)) : row;
   });
 }
 
@@ -770,8 +965,8 @@ register('proposals.manual', 'proposals.write', (data, args, user) => {
 });
 
 // Khóa lạc quan: đơn đã đổi bởi người khác thì từ chối thao tác (sơ đồ tuần tự 3.22, bước 12a).
-const checkVersion = (row, version) => check(version === undefined || Number(version) === (row.version || 1),
-  'Đơn đã được thay đổi bởi người khác. Hãy tải lại danh sách trước khi thao tác.', 409);
+const checkVersion = (row, version, label = 'Đơn') => check(version === undefined || Number(version) === (row.version || 1),
+  label + ' đã được thay đổi bởi người khác. Hãy tải lại danh sách trước khi thao tác.', 409);
 
 register('proposals.submit', 'proposals.write', (data, args, user) => {
   const row = find(data.proposals, args.id, 'Phiếu đề xuất');
@@ -1492,6 +1687,8 @@ register('users.permissions', 'users.write', (data, args, user) => {
   check(role !== 'admin' && (user.role === 'admin' || role !== 'manager'), 'Vai trò được bảo vệ.', 403);
   check(Array.isArray(args.permissions) && args.permissions.every(permission => Object.hasOwn(rights, permission)), 'Danh sách quyền không hợp lệ.');
   for (const permission of args.permissions) {
+    check(!Object.hasOwn(countPermissionRoles, permission) || countPermissionRoles[permission] === role,
+      'Quyền kiểm kê này chỉ dành cho vai trò ' + roles[countPermissionRoles[permission]] + '.', 403);
     check(permission !== 'users.write' || role === 'manager' && user.role === 'admin', 'Quyền quản trị tài khoản chỉ dành cho quản trị viên và quản lý.', 403);
     check(user.role === 'admin' || data.permissions[user.role].includes(permission) || data.permissions[role].includes(permission),
       'Không thể cấp quyền vượt thẩm quyền của bạn.', 403);
