@@ -38,7 +38,7 @@ const statusNames = { active: 'Hoạt động', inactive: 'Ngừng hoạt độn
   approved: 'Đã duyệt', rejected: 'Bị từ chối', cancelled: 'Đã hủy đơn tạm', done: 'Hoàn tất', sent: 'Đã gửi', partial: 'Nhập một phần', returned: 'Trả về',
   held: 'Đang treo', draft: 'Bản nháp', open: 'Đang mở', closed: 'Đã đóng', recount: 'Yêu cầu đếm lại',
   processing: 'Đang xử lý', exhausted: 'Chạm ngân sách', waiting: 'Chưa đồng bộ', picked: 'Đã lấy hàng', submitted: 'Đã trình duyệt',
-  expired: 'Hết hạn', near: 'Cận hạn', offline: 'Chờ đồng bộ', used: 'Đã sử dụng' };
+  expired: 'Hết hạn', near: 'Cận hạn', offline: 'Chờ đồng bộ', used: 'Đã sử dụng', awaitingApproval: 'Chờ quản lý duyệt' };
 const pill = (value, label = statusNames[value] || value) => renderTemplate('pill', { value, label });
 const areaName = { storage: 'Kho lưu trữ', floor: 'Quầy trưng bày' };
 const can = permission => vm.user?.permissions.includes(permission);

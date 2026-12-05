@@ -1,4 +1,4 @@
-const { roles, rights, day, now, vietnamDate, id, daysLeft, sum, qty, available, passwordHash } = require('./store');
+const { roles, rights, countPermissionRoles, day, now, vietnamDate, id, daysLeft, sum, qty, available, passwordHash } = require('./store');
 
 const check = (condition, message, status = 400) => {
   if (!condition) throw Object.assign(new Error(message), { status });
@@ -145,9 +145,33 @@ function issueLots(data, user, suppliers) {
 }
 
 const storageOccupied = (data, position) => sum(data.lots.filter(row => row.location === position), row => row.storage);
+const activeCountStatuses = ['open', 'pending', 'recount', 'awaitingApproval'];
 const canOpenCount = (data, position) => active(position) && !data.counts.some(row => row.position === position.id &&
-  ['open', 'pending', 'recount', 'awaitingApproval'].includes(row.status));
+  activeCountStatuses.includes(row.status));
 const lotsAt = (data, position) => data.lots.filter(lot => lotPosition(lot, position.area) === position.id);
+const countLines = (data, position) => lotsAt(data, position)
+  .map(lot => ({ lot: lot.id, product: lot.product, book: lot[position.area], version: lot.version, actual: null, reason: '' }));
+
+function countView(row, canReview) {
+  const { lines, returnNote, ...details } = row;
+  const showBook = canReview && !['open', 'recount'].includes(row.status);
+  return { ...details, ...(canReview && returnNote ? { returnNote } : {}), lines: lines.map(line => {
+    const { lot, product, actual, book, reason } = line;
+    return showBook ? { lot, product, actual, book, reason } : { lot, product, actual };
+  }) };
+}
+
+function countLots(data, row, message) {
+  const lots = new Map(lotsAt(data, { id: row.position, area: row.area }).map(lot => [lot.id, lot]));
+  const snapshots = new Map(row.lines.map(line => [line.lot, line]));
+  check([...lots.values()].every(lot => lot[row.area] === 0 || snapshots.has(lot.id)), message, 409);
+  return row.lines.map(line => {
+    const lot = lots.get(line.lot);
+    check(lot && lot.version === line.version && lot[row.area] === line.book, message, 409);
+    return lot;
+  });
+}
+
 const posProducts = (data, lots) => data.products.filter(active).map(({ cost, supplier, safety, rate, ...product }) => ({
   ...product, available: qty(sum(lots.filter(row => row.product === product.id && daysLeft(row.expiry) > 0), row => row.floor))
 }));
@@ -192,7 +216,9 @@ const views = {
       workload: {
         pos: perms.includes('pos') ? data.held.filter(row => row.cashier === user.id).length : undefined,
         fefo: perms.includes('fefo') ? data.transfers.filter(row => ['pending', 'picked'].includes(row.status)).length : undefined,
-        counts: perms.includes('counts') ? data.counts.filter(row => ['open', 'pending', 'recount'].includes(row.status)).length : undefined,
+        counts: perms.includes('counts') ? data.counts.filter(row => activeCountStatuses.includes(row.status)).length : undefined,
+        countApprovals: perms.includes('counts') && perms.includes('counts.approve') ?
+          data.counts.filter(row => row.status === 'awaitingApproval').length : undefined,
         po: perms.includes('po') ? data.purchaseOrders.filter(row => row.status === 'pending').length : undefined,
         finance: perms.includes('finance') ? data.payments.filter(row => row.status === 'pending').length : undefined,
         complaints: perms.includes('complaints') ? data.complaints.filter(row => row.status !== 'done').length : undefined,
@@ -226,9 +252,9 @@ const views = {
   fefo: data => ({ rows: data.transfers, products: productInfo(data), positions: simplePositions(data), needs: shelfNeeds(data),
     targets: [...new Set(fefoPlan(data).map(row => row.target))] }),
   counts(data, user) {
-    const reviewer = data.permissions[user.role].includes('counts.review');
-    return { rows: data.counts.map(row => ({ ...row, lines: row.lines.map(({ book, version, ...line }) =>
-      reviewer && !['open', 'recount'].includes(row.status) ? { ...line, book } : line) })),
+    const permissions = data.permissions[user.role];
+    const canReview = permissions.includes('counts.review') || permissions.includes('counts.approve');
+    return { rows: data.counts.map(row => countView(row, canReview)),
     products: productInfo(data), lots: simpleLots(data), positions: simplePositions(data).filter(position =>
       canOpenCount(data, position) && lotsAt(data, position).some(lot => lot[position.area] > 0)) };
   },
@@ -256,8 +282,10 @@ const views = {
   shifts: (data, user) => ({ rows: data.shifts.filter(row => user.role !== 'cashier' || row.cashier === user.id).map(row => shiftDetails(data, row)) }),
   reports: data => ({ invoices: reportInvoices(data), products: productInfo(data), members: data.members, tiers: data.tiers,
     returns: data.returns.filter(row => row.status === 'done'), lots: data.lots, stockEvents: data.audit
-      .filter(row => /^(receipts|fefo|counts|disposal|supplierReturns)\./.test(row.action)).map(({ date, action, record }) => ({ date, action, record })) }),
-  users: data => ({ rows: secureUsers(data.users), permissions: data.permissions, roles, rights }),
+      .filter(row => /^(receipts|fefo|disposal|supplierReturns)\./.test(row.action) ||
+        ['counts.review', 'counts.approve'].includes(row.action) && row.next?.status === 'done')
+      .map(({ date, action, record }) => ({ date, action, record })) }),
+  users: data => ({ rows: secureUsers(data.users), permissions: data.permissions, roles, rights, countPermissionRoles }),
   audit: data => ({ rows: data.audit })
 };
 
@@ -595,40 +623,85 @@ register('fefo.shelve', 'fefo.shelve', (data, args, user) => {
 });
 
 register('counts.create', 'counts.review', (data, args, user) => {
-  const position = find(data.positions, args.position, 'Vị trí');
+  const source = args.sourceCount ? find(data.counts, args.sourceCount, 'Phiếu kiểm kê') : null;
+  if (source) {
+    check(source.status === 'done' && !source.approver, 'Chỉ có thể mở lại từ phiếu đã chốt theo luồng cũ.');
+  }
+  const position = find(data.positions, source?.position || args.position, 'Vị trí');
   check(canOpenCount(data, position), 'Vị trí đã ngừng hoạt động hoặc có đợt kiểm kê chưa hoàn tất.');
-  const lines = lotsAt(data, position)
-    .map(row => ({ lot: row.id, product: row.product, book: row[position.area], version: row.version, actual: null, reason: '' }));
+  const lines = countLines(data, position);
   check(lines.some(line => line.book > 0), 'Vị trí này chưa có lô còn tồn để kiểm kê.');
-  return post(data.counts, 'KK', { position: position.id, area: position.area, lines, status: 'open', by: user.id });
+  return post(data.counts, 'KK', { position: position.id, area: position.area, lines, status: 'open', by: user.id,
+    version: 1, ...(source ? { sourceCount: source.id } : {}) });
 });
 
 register('counts.enter', 'counts.enter', (data, args, user) => {
   const row = find(data.counts, args.id, 'Phiếu kiểm kê');
   ensureStatus(row, 'open', 'recount');
-  row.lines.forEach((line, index) => { line.actual = amount(args.quantities?.[index], 'Lượng thực đếm', 0); });
-  return Object.assign(row, { status: 'pending', counter: user.id });
+  checkVersion(row, args.version, 'Phiếu kiểm kê');
+  row.lines = row.lines.map((line, index) => ({ ...line, actual: amount(args.quantities?.[index], 'Lượng thực đếm', 0) }));
+  Object.assign(row, { status: 'pending', counter: user.id, version: (row.version || 1) + 1 });
+  notify(data, 'accountant', 'Phiếu kiểm kê ' + row.id + ' đã có kết quả kiểm đếm và đang chờ đối soát.', row.id);
+  return countView(row, false);
 });
 
-register('counts.review', 'counts.review', (data, args, user) => {
+function submitCount(data, args, user) {
   const row = find(data.counts, args.id, 'Phiếu kiểm kê');
   ensureStatus(row, 'pending');
-  if (args.decision === 'recount') {
-    row.note = str(args.reason, 'Yêu cầu kiểm đếm lại');
-    for (const line of row.lines) {
-      const lot = find(data.lots, line.lot, 'Lô hàng');
-      Object.assign(line, { book: lot[row.area], version: lot.version, actual: null });
-    }
-    return Object.assign(row, { status: 'recount' });
+  checkVersion(row, args.version, 'Phiếu kiểm kê');
+  countLots(data, row, 'Tồn kho đã biến động. Hãy yêu cầu kiểm đếm lại.');
+  row.lines = row.lines.map((line, index) => ({ ...line,
+    reason: str(args.reasons?.[index], 'Giải trình chênh lệch của ' + line.lot, qty(line.actual - line.book) !== 0) }));
+  delete row.returnNote;
+  notify(data, 'manager', 'Phiếu kiểm kê ' + row.id + ' đang chờ phê duyệt điều chỉnh tồn kho.', row.id);
+  return Object.assign(row, { status: 'awaitingApproval', reviewer: user.id, submittedAt: now(), version: (row.version || 1) + 1 });
+}
+
+register('counts.submit', 'counts.review', submitCount);
+
+register('counts.review', 'counts.review', (data, args, user) => {
+  const decision = select(args.decision, ['submit', 'done', 'recount'], 'Kết quả đối soát');
+  // Các giao diện cũ gửi "done" hoặc "submit" qua counts.review.
+  if (decision !== 'recount') return submitCount(data, args, user);
+
+  const row = find(data.counts, args.id, 'Phiếu kiểm kê');
+  ensureStatus(row, 'pending');
+  checkVersion(row, args.version, 'Phiếu kiểm kê');
+  const note = str(args.reason, 'Yêu cầu kiểm đếm lại');
+  const lines = countLines(data, { id: row.position, area: row.area });
+  delete row.returnNote;
+  delete row.reviewer;
+  delete row.counter;
+  delete row.submittedAt;
+  Object.assign(row, { lines, note, status: 'recount', version: (row.version || 1) + 1 });
+  notify(data, 'warehouse', 'Phiếu kiểm kê ' + row.id + ' cần kiểm đếm lại.', row.id);
+  return row;
+});
+
+register('counts.approve', 'counts.approve', (data, args, user) => {
+  const row = find(data.counts, args.id, 'Phiếu kiểm kê');
+  ensureStatus(row, 'awaitingApproval');
+  checkVersion(row, args.version, 'Phiếu kiểm kê');
+  const version = (row.version || 1) + 1;
+  const decision = select(args.decision, ['approve', 'return'], 'Quyết định');
+  if (decision === 'return') {
+    row.returnNote = str(args.reason, 'Lý do trả về đối soát');
+    notify(data, 'accountant', 'Quản lý đã trả phiếu kiểm kê ' + row.id + ' về để đối soát lại.', row.id);
+    return Object.assign(row, { status: 'pending', version });
   }
-  for (const [index, line] of row.lines.entries()) {
-    const lot = find(data.lots, line.lot, 'Lô hàng');
-    check(lot.version === line.version, 'Tồn kho đã biến động. Hãy yêu cầu kiểm đếm lại.', 409);
+  const lots = countLots(data, row, 'Tồn kho đã biến động. Hãy trả phiếu về kế toán để yêu cầu kiểm đếm lại.');
+  const reserved = issueReservations(data);
+  const adjustments = row.lines.map((line, index) => {
+    const lot = lots[index];
     const difference = qty(line.actual - line.book);
-    line.reason = str(args.reasons?.[index], 'Giải trình chênh lệch của ' + line.lot, difference !== 0);
+    check(difference >= 0 || qty(stockForIssue(lot, row.area, reserved) + difference) >= 0,
+      'Lô ' + line.lot + ' có lượng hàng đang giữ vượt số thực đếm. Hãy xử lý lượng đang giữ trước khi duyệt.', 409);
+    return { lot, difference };
+  });
+  for (const { lot, difference } of adjustments) {
     if (difference) tracked(lot, row.area, difference);
   }
-  return Object.assign(row, { status: 'done', reviewer: user.id });
+  return Object.assign(row, { status: 'done', approver: user.id, approvedAt: now(), version });
 });
 
 for (const [module, prefix] of [['disposal', 'XH'], ['supplierReturns', 'TRN']]) {
@@ -776,8 +849,8 @@ register('proposals.manual', 'proposals.write', (data, args, user) => {
 });
 
 // Khóa lạc quan: đơn đã đổi bởi người khác thì từ chối thao tác (sơ đồ tuần tự 3.22, bước 12a).
-const checkVersion = (row, version) => check(version === undefined || Number(version) === (row.version || 1),
-  'Đơn đã được thay đổi bởi người khác. Hãy tải lại danh sách trước khi thao tác.', 409);
+const checkVersion = (row, version, label = 'Đơn') => check(version === undefined || Number(version) === (row.version || 1),
+  label + ' đã được thay đổi bởi người khác. Hãy tải lại danh sách trước khi thao tác.', 409);
 
 register('proposals.submit', 'proposals.write', (data, args, user) => {
   const row = find(data.proposals, args.id, 'Phiếu đề xuất');
@@ -1370,6 +1443,8 @@ register('users.permissions', 'users.write', (data, args, user) => {
   check(role !== 'admin' && (user.role === 'admin' || role !== 'manager'), 'Vai trò được bảo vệ.', 403);
   check(Array.isArray(args.permissions) && args.permissions.every(permission => Object.hasOwn(rights, permission)), 'Danh sách quyền không hợp lệ.');
   for (const permission of args.permissions) {
+    check(!Object.hasOwn(countPermissionRoles, permission) || countPermissionRoles[permission] === role,
+      'Quyền kiểm kê này chỉ dành cho vai trò ' + roles[countPermissionRoles[permission]] + '.', 403);
     check(permission !== 'users.write' || role === 'manager' && user.role === 'admin', 'Quyền quản trị tài khoản chỉ dành cho quản trị viên và quản lý.', 403);
     check(user.role === 'admin' || data.permissions[user.role].includes(permission) || data.permissions[role].includes(permission),
       'Không thể cấp quyền vượt thẩm quyền của bạn.', 403);

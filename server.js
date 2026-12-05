@@ -2,7 +2,7 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const { randomBytes } = require('node:crypto');
-const { roles, demo, demoPassword, passwordHash, verifyPassword, openStore, id, now, day } = require('./store');
+const { roles, countPermissionRoles, demo, demoPassword, passwordHash, verifyPassword, openStore, id, now, day } = require('./store');
 const { actions, views, check } = require('./operations');
 
 const staticFiles = {
@@ -141,7 +141,9 @@ const server = http.createServer(async (req, res) => {
       check(current && sessions.has(token), 'Vui lòng đăng nhập để tiếp tục.', 401);
       const action = actions[name];
       const permissions = store.data.permissions[current.role];
-      check(permissions.includes(name.split('.')[0]) && permissions.includes(action.permission),
+      const requiredRole = countPermissionRoles[action.permission];
+      check(permissions.includes(name.split('.')[0]) && permissions.includes(action.permission) &&
+        (!requiredRole || current.role === requiredRole),
         'Vai trò của bạn không có quyền thực hiện thao tác này.', 403);
       if (readOnly.has(name)) return send(res, 200, action.work(store.data, input, current));
       const next = structuredClone(store.data);
