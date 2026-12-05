@@ -588,7 +588,8 @@ function writeDrafts(data, groups, user) {
         total: orderTotal(lines, DEFAULT_VAT_PERCENT, 0).total });
     }
     ids.push(proposal.id);
-    created.push(...lines.map(line => ({ product: line.product, supplier, quantity: line.quantity, proposal: proposal.id })));
+    // merged: dòng được gộp vào phiếu nháp có sẵn của NCC (không tạo phiếu mới), để người dùng biết tìm ở phiếu nào.
+    created.push(...lines.map(line => ({ product: line.product, supplier, quantity: line.quantity, proposal: proposal.id, merged: Boolean(draft) })));
   }
   return { ids, created };
 }

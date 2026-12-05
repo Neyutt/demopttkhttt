@@ -75,7 +75,7 @@ screens.proposals = {
       ask('Rà soát & trình ' + row.id, (row.returnNote ? info('Quản lý yêu cầu chỉnh sửa: ' + row.returnNote, 'warning') : '') +
         info('Nhập 0 để bỏ dòng khỏi phiếu. Mọi thay đổi so với gợi ý đều bắt buộc có lý do.') +
         fields(number('Thuế VAT (%)', 'vatPercent', vatDefault, 0, .01), number('Phí vận chuyển', 'shipping', row.shipping ?? 0, 0)) +
-        qtyLines(row.lines, { caption: line => lookup(vm.data.products, line.product) + ' · Tồn KD ' + vn(line.stock ?? 0) +
+        qtyLines(row.lines, { caption: line => lookup(vm.data.products, line.product) + ' · Nguồn: ' + sourceOf(line) + ' · Tồn KD ' + vn(line.stock ?? 0) +
           ' · Run-rate ' + vn(line.rate ?? 0) + (line.estimated ? ' (ước lượng)' : '') + ' · Lead ' + vn(line.lead ?? 0) + ' ngày' +
           ' · ROP ' + vn(line.rop) + ' · Gợi ý ' + vn(line.suggested) + ' · Quy cách ' + vn(line.pack || 1) + ' · Tối thiểu ' + vn(line.moq || 1),
         current: line => line.quantity }),
@@ -99,10 +99,14 @@ function categoryChoices(supplierId) {
 function showRopReport(result) {
   const created = result.created || [];
   const skipped = result.skipped || [];
-  docDialog('Kết quả tính đề xuất', info(created.length ? 'Đã tạo hoặc cập nhật ' + result.count + ' phiếu nháp, gồm ' + created.length + ' dòng hàng.'
+  const merged = [...new Set(created.filter(row => row.merged).map(row => row.proposal))];
+  docDialog('Kết quả tính đề xuất', info(created.length ? 'Đã tạo hoặc cập nhật ' + result.count + ' phiếu nháp, gồm ' + created.length + ' dòng hàng.' +
+    ' Phiếu ở trạng thái Nháp, chưa gửi đi: mở "Rà soát & trình" để gửi Quản lý duyệt.'
     : (result.message || 'Chưa có SKU mới đủ điều kiện tạo đề xuất.'), created.length ? '' : 'warning') +
+    (merged.length ? info('Dòng hàng được gộp vào phiếu nháp có sẵn của cùng nhà cung cấp: ' + merged.join(', ') + '. Không tạo phiếu mới.') : '') +
     block('Đề xuất mới', 'Các SKU đủ điều kiện, đã đưa vào phiếu nháp', table(['SKU', 'Nhà cung cấp', 'Số lượng', 'Phiếu'], created.map(row => [
-      nameCell(lookup(vm.data.products, row.product), row.product), lookup(vm.data.suppliers, row.supplier), vn(row.quantity), code(row.proposal)]))) +
+      nameCell(lookup(vm.data.products, row.product), row.product), lookup(vm.data.suppliers, row.supplier), vn(row.quantity),
+      code(row.proposal) + (row.merged ? ' · gộp vào phiếu có sẵn' : ' · phiếu mới')]))) +
     block('Không đủ điều kiện', 'Các SKU không đưa vào đề xuất và lý do', table(['SKU', 'Nhà cung cấp', 'Lý do'], skipped.map(row => [
       nameCell(lookup(vm.data.products, row.product), row.product), row.supplier ? lookup(vm.data.suppliers, row.supplier) : '—', esc(row.reason)]))));
 }
@@ -128,10 +132,13 @@ function poLines(row) {
 const poRef = row => row.poNo || row.proposal || row.id;
 const supplierInfo = row => vm.data.suppliers?.find(item => item.id === row.supplier);
 
-// Căn cứ tính toán đã lưu trên từng dòng: tồn khả dụng, đang về, Run-rate, Lead time, ROP, tồn mục tiêu, gợi ý.
+// Nguồn của dòng hàng (truy vết theo hậu điều kiện 2.3.2.11): "Smart ROP" hoặc "Lập thủ công: <lý do>". Dòng cũ không có thì "—".
+const sourceOf = line => line.origin || '—';
+
+// Căn cứ tính toán đã lưu trên từng dòng: nguồn, tồn khả dụng, đang về, Run-rate, Lead time, ROP, tồn mục tiêu, gợi ý.
 function basisTable(lines) {
-  return table(['SKU', 'Tồn khả dụng', 'Đang về', 'Run-rate/ngày', 'Lead time', 'ROP', 'Tồn mục tiêu', 'Gợi ý', 'Số lượng'],
-    lines.map(line => [nameCell(lookup(vm.data.products, line.product), line.product), vn(line.stock ?? 0), vn(line.incoming ?? 0),
+  return table(['SKU', 'Nguồn', 'Tồn khả dụng', 'Đang về', 'Run-rate/ngày', 'Lead time', 'ROP', 'Tồn mục tiêu', 'Gợi ý', 'Số lượng'],
+    lines.map(line => [nameCell(lookup(vm.data.products, line.product), line.product), esc(sourceOf(line)), vn(line.stock ?? 0), vn(line.incoming ?? 0),
       vn(line.rate ?? 0) + (line.estimated ? ' · Ước lượng' : ''), line.lead ? vn(line.lead) + ' ngày' : '—', vn(line.rop ?? 0),
       vn(line.target ?? 0), vn(line.suggested ?? 0), vn(line.quantity)]));
 }
@@ -172,7 +179,7 @@ screens.po = {
         info('Nhập số lượng 0 để xóa dòng hàng. Mọi thay đổi số lượng hoặc xóa dòng đều bắt buộc nhập lý do.') +
         fields(drop('Quyết định', 'decision', [['approved', 'Phê duyệt'], ['returned', 'Trả lại để chỉnh sửa'], ['rejected', 'Từ chối']]),
           textArea('Lý do / yêu cầu chỉnh sửa (bắt buộc khi trả lại hoặc từ chối)', 'reason', '', false)) +
-        qtyLines(row.lines, { caption: line => lookup(vm.data.products, line.product) + ' · Tồn KD ' + vn(line.stock ?? 0) +
+        qtyLines(row.lines, { caption: line => lookup(vm.data.products, line.product) + ' · Nguồn: ' + sourceOf(line) + ' · Tồn KD ' + vn(line.stock ?? 0) +
           ' · Run-rate ' + vn(line.rate ?? 0) + ' · ROP ' + vn(line.rop ?? 0) + ' · Lý do ' + (line.reason || '—'),
           label: 'Số lượng duyệt', current: line => line.quantity }),
       'po.approve', values => ({ id: row.id, version: row.version || 1, ...values, ...readQty(values, row.lines) }), { size: 'wide-dialog' });

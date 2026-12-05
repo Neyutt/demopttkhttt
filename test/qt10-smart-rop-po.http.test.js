@@ -239,6 +239,29 @@ test('Phân quyền QT-10: chỉ NV mua hàng lập và gửi đề xuất, ch�
   fails(await warehouse.view('proposals'), 403);
 });
 
+test('Lập đề xuất thủ công: phiếu ở Nháp của NV mua hàng, dòng ghi nguồn "Lập thủ công: <lý do>", gộp vào phiếu nháp có sẵn được báo rõ', async t => {
+  const { buyer, manager } = await fresh(t);
+  fails(await buyer.act('proposals.manual', { lines: [{ product: 'SP003', quantity: 5 }] }), 400, /Lý do lập đề xuất thủ công/);
+  const first = ok(await buyer.act('proposals.manual', { reason: 'Bổ sung trước lễ', lines: [{ product: 'SP003', quantity: 5 }] }));
+  assert.equal(first.created[0].merged, false, 'Chưa có phiếu nháp DalatGAP: tạo phiếu mới');
+  const proposalId = first.created[0].proposal;
+  let proposal = ok(await buyer.view('proposals')).rows.find(row => row.id === proposalId);
+  assert.equal(proposal.status, 'draft', 'Lập thủ công chưa gửi đi đâu: phiếu ở Nháp chờ Rà soát & trình');
+  assert.equal(proposal.by, 'nvmuahang01');
+  assert.equal(proposal.lines[0].origin, 'Lập thủ công: Bổ sung trước lễ', 'Lý do lập thủ công lưu trên dòng hàng để truy vết');
+  assert.equal(ok(await manager.view('po')).rows.filter(row => row.proposal === proposalId).length, 0, 'Quản lý chưa thấy đơn khi chưa trình');
+
+  const smart = ok(await buyer.act('proposals.generate', {}));
+  const sp004 = smart.created.find(row => row.product === 'SP004');
+  assert.equal(sp004.proposal, proposalId, 'Smart ROP gộp vào phiếu nháp có sẵn của cùng NCC');
+  assert.equal(sp004.merged, true);
+  proposal = ok(await buyer.view('proposals')).rows.find(row => row.id === proposalId);
+  assert.deepEqual(proposal.lines.map(line => line.origin), ['Lập thủ công: Bổ sung trước lễ', 'Smart ROP']);
+
+  const order = ok(await buyer.act('proposals.submit', { id: proposalId, quantities: proposal.lines.map(line => line.suggested) }));
+  assert.deepEqual(order.lines.map(line => line.origin), ['Lập thủ công: Bổ sung trước lễ', 'Smart ROP'], 'Quản lý thấy nguồn từng dòng khi duyệt');
+});
+
 // Lỗi thật trên giao diện: ask() viết onResult?.(await saved(...)); khi không truyền onResult, toán tử ?. bỏ qua cả đối số
 // nên không gửi yêu cầu lưu. Hộp thoại xét duyệt PO, gửi duyệt đề xuất, nhập kho, lập UNC đều không lưu được.
 // Kiểm thử này nạp đúng hàm ask() trong public/app.js (không cần trình duyệt) để chặn lỗi tái diễn.
