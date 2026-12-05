@@ -107,7 +107,19 @@ screens.dashboard = {
       table(['Mã hóa đơn', 'Thời gian', 'Phương thức', 'Tổng tiền', 'Trạng thái'], data.invoices.map(row => [
         code(row.id), nameCell(dateFmt(row.date), timeFmt(row.date)), esc(methodName[row.method]), moneyCell(row.total), pill(row.status)
       ])), can('invoices') ? pageLink('invoices', 'Xem hóa đơn') : '') : '';
-    return renderTemplate('dashboard-screen', { hero, metrics: tiles.length ? metrics(...tiles) : '', main, side, last });
+    // Thông báo điện tử theo vai trò (đặc tả: đề xuất mới, PO chờ duyệt, kết quả duyệt, lệnh chi).
+    const unread = data.notifications.filter(item => item.unread).length;
+    const inbox = data.notifications.length ? block('Thông báo', unread ? vn(unread) + ' thông báo chưa đọc' : 'Không có thông báo mới',
+      table(['Thời gian', 'Nội dung', 'Trạng thái'], data.notifications.map(item => [nameCell(dateFmt(item.date), timeFmt(item.date)),
+        esc(item.text), esc(item.unread ? 'Chưa đọc' : 'Đã đọc')])) +
+      (unread ? '<button type="button" class="button secondary" data-action="readAll">Đánh dấu đã đọc</button>' : '')) : '';
+    return renderTemplate('dashboard-screen', { hero, metrics: tiles.length ? metrics(...tiles) : '', main, side: inbox + side, last });
+  },
+  handlers: {
+    async readAll() {
+      await action('notifications.read', {});
+      await route({ preserve: true });
+    }
   },
   bind(root) {
     const until = root.querySelector('#dashboard-range');

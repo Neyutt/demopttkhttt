@@ -259,18 +259,20 @@ function submittedFlow() {
   return { data, draft, order };
 }
 
-test('Trả lại: đơn tạm bị hủy, phiếu đề xuất về Nháp kèm yêu cầu; gửi duyệt lại tạo PO mới', () => {
+test('Trả lại: đơn về Nháp kèm yêu cầu chỉnh sửa; gửi duyệt lại trên cùng một đơn, không tạo đơn thứ hai', () => {
   const { data, draft, order } = submittedFlow();
   assert.throws(() => actions['po.approve'].work(data, { id: order.id, decision: 'returned', reason: '' }, manager), /Lý do trả về/);
   actions['po.approve'].work(data, { id: order.id, decision: 'returned', reason: 'Giảm số lượng' }, manager);
-  assert.equal(order.status, 'cancelled');
+  assert.equal(order.status, 'draft', 'Đặc tả QT-10: đơn trả lại chuyển về Nháp');
   assert.equal(draft.status, 'draft');
   assert.equal(draft.returnNote, 'Giảm số lượng');
-  assert.equal(predictionOf(data, 'SP002').pendingOrder, '', 'Đơn đã hủy không còn nhãn chờ duyệt');
+  assert.equal(predictionOf(data, 'SP002').pendingOrder, '', 'Đơn Nháp không còn nhãn chờ duyệt');
 
   actions['proposals.submit'].work(data, { id: draft.id, quantities: draft.lines.map(line => line.suggested), reasons: draft.lines.map(() => '') }, buyer);
-  const next = data.purchaseOrders.find(row => row.proposal === draft.id && row.status === 'pending');
-  assert.ok(next && next.id !== order.id, 'Gửi duyệt lại phải tạo PO mới');
+  const sameOrders = data.purchaseOrders.filter(row => row.proposal === draft.id);
+  assert.equal(sameOrders.length, 1, 'Gửi duyệt lại phải cập nhật đúng đơn cũ');
+  assert.equal(order.status, 'pending');
+  assert.equal(order.version, 3, 'Mỗi lần đổi trạng thái tăng phiên bản');
 });
 
 test('Trình lại phiếu: thay đổi so với gợi ý phải có lý do, số lượng vẫn kiểm tra quy cách', () => {
@@ -314,4 +316,94 @@ test('Trạng thái phiếu đề xuất đồng bộ với PO: duyệt thì Đ�
   actions['po.approve'].work(rejected.data, { id: rejected.order.id, decision: 'rejected', reason: 'Chưa cần nhập' }, manager);
   assert.equal(rejected.draft.status, 'rejected');
   assert.equal(rejected.order.status, 'rejected');
+});
+
+// ---- Đặc tả Smart ROP, Phê duyệt PO, Nhập kho theo lô và Công nợ/UNC ----
+
+const accountant = { id: 'ketoan01', role: 'accountant' };
+
+test('Phân quyền: mỗi nghiệp vụ chỉ đúng một vai trò được thực hiện', () => {
+  const data = freshStore();
+  const holders = permission => Object.keys(data.permissions).filter(role => data.permissions[role].includes(permission)).sort();
+  assert.deepEqual(holders('proposals.write'), ['buyer'], 'Chỉ nhân viên mua hàng tính và trình đề xuất');
+  assert.deepEqual(holders('po.send'), ['buyer'], 'Chỉ nhân viên mua hàng ghi nhận gửi PO');
+  assert.deepEqual(holders('po.approve'), ['manager'], 'Chỉ quản lý duyệt PO');
+  assert.deepEqual(holders('finance.create'), ['accountant'], 'Chỉ kế toán lập ủy nhiệm chi');
+  assert.deepEqual(holders('finance.approve'), ['manager'], 'Chỉ quản lý duyệt ủy nhiệm chi');
+  assert.deepEqual(holders('receipts.create'), ['warehouse'], 'Chỉ nhân viên kho nhập kho theo lô');
+  assert.deepEqual(holders('suppliers.write'), ['buyer'], 'Chỉ nhân viên mua hàng quản lý nhà cung cấp');
+});
+
+test('Hàng tặng không tính vào Run-rate', () => {
+  const data = quiet(freshStore());
+  setLot(data, 'LOT-SP002-01', 8, 10);
+  data.invoices = [{ id: 'HD-G1', date: store.day(-1), status: 'paid',
+    lines: [{ product: 'SP002', base: 30 }, { product: 'SP002', base: 60, gift: true }] }];
+  assert.equal(predictionOf(data, 'SP002').rate, 1, '30 chai bán trong 30 ngày = 1 chai/ngày, 60 chai tặng không được tính');
+});
+
+test('Mặt hàng chưa có dữ liệu bán dùng Run-rate trung bình của mặt hàng cùng nhóm', () => {
+  const data = quiet(freshStore());
+  data.invoices = [{ id: 'HD-S1', date: store.day(-1), status: 'paid', lines: [{ product: 'SP001', base: 60 }] }];
+  const row = predictionOf(data, 'SP002');
+  assert.equal(row.rate, 2, 'SP001 cùng nhóm bán 60 trong 30 ngày = 2/ngày');
+  assert.equal(row.estimated, true, 'Run-rate suy ra từ mặt hàng khác phải đánh dấu Ước lượng');
+});
+
+test('Nhà cung cấp chỉ cung cấp nhóm hàng đã khai báo: sản phẩm và đổi nhóm đều bị kiểm tra', () => {
+  const data = quiet(freshStore());
+  const coca = data.suppliers.find(row => row.id === 'NCC_COCA');
+  const snack = data.products.find(row => row.id === 'SP006');
+  assert.throws(() => actions['catalog.product'].work(data, { ...snack, id: 'SP006', category: 'DM_SUATT', supplier: 'NCC_COCA', units: snack.units }, buyer),
+    /chưa được khai báo/);
+  assert.throws(() => actions['suppliers.save'].work(data, { ...coca, id: 'NCC_COCA', categories: coca.categories.filter(item => item !== 'DM_SNACK') }, buyer),
+    /Không thể bỏ nhóm hàng/, 'Không bỏ nhóm hàng khi còn sản phẩm đang dùng nhóm đó');
+  assert.throws(() => actions['suppliers.save'].work(data, { ...coca, id: 'NCC_COCA', categories: [] }, buyer), /ít nhất một nhóm hàng/);
+  actions['suppliers.save'].work(data, { ...coca, id: 'NCC_COCA', categories: [...coca.categories, 'DM_SUATT'] }, buyer);
+  assert.ok(coca.categories.includes('DM_SUATT'));
+});
+
+test('Tính đề xuất báo rõ SKU được tạo và SKU không đủ điều kiện kèm lý do', () => {
+  const data = quiet(freshStore());
+  setLot(data, 'LOT-SP002-01', 8, 10);
+  for (const lot of data.lots.filter(row => row.product === 'SP005')) lot.storage = 100000;
+  const first = actions['proposals.generate'].work(data, {}, buyer);
+  assert.ok(first.created.some(row => row.product === 'SP002' && row.proposal), 'SKU đủ điều kiện phải có phiếu');
+  assert.ok(first.skipped.some(row => row.product === 'SP005' && row.reason.includes('Chưa đến ngưỡng ROP')), 'SKU còn đủ tồn phải có lý do');
+  assert.ok(data.notifications.some(item => item.role === 'buyer' && item.text.includes('phiếu đề xuất Smart ROP mới')));
+
+  const second = actions['proposals.generate'].work(data, {}, buyer);
+  assert.equal(second.count, 0);
+  assert.equal(second.message, 'Chưa có SKU mới đủ điều kiện tạo đề xuất.', 'Lập tay không có SKU mới thì báo rõ, không ném lỗi');
+  assert.ok(second.skipped.some(row => row.product === 'SP002' && row.reason.includes('Đã có trong phiếu nháp')));
+});
+
+test('Lập đề xuất thủ công: bắt buộc lý do, đúng quy cách và tối thiểu, không trùng phiếu mở, tách phiếu theo NCC', () => {
+  const data = quiet(freshStore());
+  const lines = [{ product: 'SP001', quantity: 12 }, { product: 'SP004', quantity: 36 }];
+  assert.throws(() => actions['proposals.manual'].work(data, { reason: '', lines }, buyer), /Lý do lập đề xuất thủ công/);
+  assert.throws(() => actions['proposals.manual'].work(data, { reason: 'Khuyến mãi', lines: [{ product: 'SP001', quantity: 5 }] }, buyer), /tối thiểu/);
+  const result = actions['proposals.manual'].work(data, { reason: 'Khuyến mãi', lines }, buyer);
+  assert.equal(result.count, 2, 'Mỗi nhà cung cấp một phiếu nháp');
+  assert.throws(() => actions['proposals.manual'].work(data, { reason: 'Lặp', lines: [{ product: 'SP001', quantity: 12 }] }, buyer), /đã có trong phiếu nháp/);
+});
+
+test('UNC: chỉ chọn phiếu nhập đã đến hạn, không trùng lệnh chờ duyệt, thông báo hai chiều', () => {
+  const data = quiet(freshStore());
+  data.receipts.push({ id: 'PN-T1', supplier: 'NCC_COCA', due: store.day(5), total: 1000000, paid: 0, status: 'done', lines: [] });
+  data.receipts.push({ id: 'PN-T2', supplier: 'NCC_COCA', due: store.day(-1), total: 500000, paid: 0, status: 'done', lines: [] });
+  assert.throws(() => actions['finance.create'].work(data, { supplier: 'NCC_COCA', lines: [{ receipt: 'PN-T1', value: 100 }] }, accountant),
+    /chưa đến hạn thanh toán/);
+
+  actions['finance.create'].work(data, { supplier: 'NCC_COCA', lines: [{ receipt: 'PN-T2', value: 200000 }], note: 'Đợt 1' }, accountant);
+  const payment = data.payments[0];
+  assert.equal(payment.status, 'pending');
+  assert.ok(data.notifications.some(item => item.role === 'manager' && item.ref === payment.id), 'Quản lý được thông báo lệnh chi chờ duyệt');
+  assert.throws(() => actions['finance.create'].work(data, { supplier: 'NCC_COCA', lines: [{ receipt: 'PN-T2', value: 100000 }] }, accountant),
+    /đã có lệnh chi chờ duyệt/);
+
+  actions['finance.approve'].work(data, { id: payment.id, decision: 'approved' }, manager);
+  const receipt = data.receipts.find(row => row.id === 'PN-T2');
+  assert.equal(receipt.paid, 200000, 'Thanh toán một phần: phần dư nợ còn lại được theo dõi');
+  assert.ok(data.notifications.some(item => item.role === 'accountant' && item.ref === payment.id && item.text.includes('đã duyệt')));
 });

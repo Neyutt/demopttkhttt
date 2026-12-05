@@ -1,14 +1,20 @@
 function supplierForm(row) {
-  ask(row ? 'Cập nhật nhà cung cấp' : 'Thêm nhà cung cấp', fields(
-    field('Tên nhà cung cấp', 'name', { value: row?.name, full: true }),
-    field('Điện thoại', 'phone', { value: row?.phone, required: false }),
-    field('Email', 'email', { type: 'email', value: row?.email, required: false }),
-    field('Thông tin tài khoản ngân hàng', 'bank', { value: row?.bank, required: false, full: true }),
-    number('Thời gian giao (ngày)', 'lead', row?.lead || 1, 1, .001),
-    number('Quy cách đóng gói', 'pack', row?.pack || 1, 0.001, .001),
-    number('Số lượng đặt tối thiểu', 'moq', row?.moq || 1, 0.001, .001),
-    number('Hạn mức công nợ', 'limit', row?.limit), stateField(row?.status)),
-  'suppliers.save', values => ({ ...values, id: row?.id }));
+  const categories = vm.data.categories || [];
+  const chosen = new Set(row?.categories || []);
+  ask(row ? 'Cập nhật nhà cung cấp' : 'Thêm nhà cung cấp',
+    info('Chỉ các nhóm hàng được tích mới được gán cho sản phẩm của nhà cung cấp này. Không thể bỏ nhóm hàng đang có sản phẩm sử dụng.') +
+    fields(
+      field('Tên nhà cung cấp', 'name', { value: row?.name, full: true }),
+      field('Điện thoại', 'phone', { value: row?.phone, required: false }),
+      field('Email', 'email', { type: 'email', value: row?.email, required: false }),
+      field('Thông tin tài khoản ngân hàng', 'bank', { value: row?.bank, required: false, full: true }),
+      number('Thời gian giao (ngày)', 'lead', row?.lead || 1, 1, .001),
+      number('Quy cách đóng gói', 'pack', row?.pack || 1, 0.001, .001),
+      number('Số lượng đặt tối thiểu', 'moq', row?.moq || 1, 0.001, .001),
+      number('Hạn mức công nợ', 'limit', row?.limit), stateField(row?.status),
+      ...categories.map(category => field('Cung cấp: ' + category.name, 'cat_' + category.id, { type: 'checkbox', value: chosen.has(category.id) }))),
+    'suppliers.save', values => ({ ...values, id: row?.id,
+      categories: categories.filter(category => values['cat_' + category.id] === 'on').map(category => category.id) }));
 }
 
 screens.suppliers = {
@@ -46,7 +52,8 @@ screens.proposals = {
     generate: () => ask('Tính đề xuất Smart ROP', info('Tính lại ROP và tạo phiếu theo từng nhà cung cấp đủ điều kiện. Có thể giới hạn theo nhà cung cấp hoặc nhóm hàng.') +
       fields(drop('Nhà cung cấp', 'supplier', optionsOf(vm.data.suppliers, 'Tất cả nhà cung cấp'), '', false),
         drop('Nhóm hàng', 'category', optionsOf(vm.data.categories, 'Tất cả nhóm hàng'), '', false)),
-      'proposals.generate', values => ({ supplier: values.supplier, category: values.category }), { label: 'Tính và tạo phiếu' }),
+      'proposals.generate', values => ({ supplier: values.supplier, category: values.category }), { label: 'Tính và tạo phiếu', onResult: showRopReport }),
+    manual: () => manualForm(),
     detail(i) {
       const row = vm.data.rows[i];
       docDialog('Đề xuất ' + row.id, (row.returnNote ? info('Quản lý yêu cầu chỉnh sửa: ' + row.returnNote, 'warning') : '') +
@@ -69,6 +76,30 @@ screens.proposals = {
     }
   }
 };
+
+// Kết quả tính Smart ROP: SKU đưa vào phiếu nháp và SKU không đủ điều kiện kèm lý do (đặc tả: rõ ràng buộc của luồng).
+function showRopReport(result) {
+  const created = result.created || [];
+  const skipped = result.skipped || [];
+  docDialog('Kết quả tính đề xuất', info(created.length ? 'Đã tạo hoặc cập nhật ' + result.count + ' phiếu nháp, gồm ' + created.length + ' dòng hàng.'
+    : (result.message || 'Chưa có SKU mới đủ điều kiện tạo đề xuất.'), created.length ? '' : 'warning') +
+    block('Đề xuất mới', 'Các SKU đủ điều kiện, đã đưa vào phiếu nháp', table(['SKU', 'Nhà cung cấp', 'Số lượng', 'Phiếu'], created.map(row => [
+      nameCell(lookup(vm.data.products, row.product), row.product), lookup(vm.data.suppliers, row.supplier), vn(row.quantity), code(row.proposal)]))) +
+    block('Không đủ điều kiện', 'Các SKU không đưa vào đề xuất và lý do', table(['SKU', 'Nhà cung cấp', 'Lý do'], skipped.map(row => [
+      nameCell(lookup(vm.data.products, row.product), row.product), row.supplier ? lookup(vm.data.suppliers, row.supplier) : '—', esc(row.reason)]))));
+}
+
+// Lập đề xuất thủ công: nhập số lượng theo SKU; hệ thống tách theo nhà cung cấp và kiểm tra cùng quy tắc như Smart ROP.
+function manualForm() {
+  const items = vm.data.manualItems || [];
+  ask('Lập đề xuất thủ công', info('Nhập số lượng cho từng sản phẩm cần đặt, 0 là bỏ qua. Hệ thống tách phiếu theo nhà cung cấp và kiểm tra quy cách, số lượng tối thiểu, nhóm hàng và phiếu đang mở.') +
+    textArea('Lý do lập đề xuất thủ công', 'reason') +
+    qtyLines(items, { caption: item => lookup(vm.data.products, item.id) + ' · ' + lookup(vm.data.suppliers, item.supplier) +
+      ' · Quy cách ' + vn(item.pack) + ' · Tối thiểu ' + vn(item.moq) + (item.pending ? ' · Đang có ' + item.pending : ''),
+      current: () => 0, reason: false, label: 'Số lượng' }),
+  'proposals.manual', values => ({ reason: values.reason, lines: items.map((item, index) => ({ product: item.id, quantity: values['quantity' + index] })) }),
+  { label: 'Lập đề xuất', size: 'wide-dialog', onResult: showRopReport });
+}
 
 function poLines(row) {
   return table(['Sản phẩm', 'Số lượng', 'Đơn giá', 'Thành tiền', 'Đã nhận', 'Giải trình'], row.lines.map(line =>
@@ -94,7 +125,7 @@ screens.po = {
         (row, i) => [code(poRef(row)), nameCell(lookup(data.suppliers, row.supplier)), dateCell(row.date), esc(row.by || '—'), vn(row.lines.length), moneyCell(row.total), pill(row.status),
           rowLinks(rowButton('Xem PO', 'detail', i), row.status === 'pending' && canBtn('po.approve', 'Xét duyệt', 'approve', i),
             row.status === 'approved' && canBtn('po.send', 'Ghi nhận gửi', 'send', i))],
-        { filter: ['pending', 'approved', 'sent', 'partial', 'done', 'cancelled', 'rejected'],
+        { filter: ['pending', 'draft', 'approved', 'sent', 'partial', 'done', 'rejected'],
           search: row => [row.id, row.poNo, lookup(data.suppliers, row.supplier), row.proposal].join(' ') });
   },
   handlers: {
@@ -353,10 +384,14 @@ screens.finance = {
       metric('Công nợ quá hạn', currency(overdue), 'Dư nợ theo hạn thanh toán', 'clock', 'amber'),
       metric('Lệnh chi chờ duyệt', vn(data.rows.filter(row => row.status === 'pending').length), 'Cần quản lý xác nhận', 'file', 'blue')
     ) +
-      block('Sổ công nợ nhà cung cấp', 'Đối chiếu phiếu nhập và tuổi nợ', table(['Nhà cung cấp', 'Phải trả', 'Hạn mức', 'Quá hạn', ''],
-        data.suppliers.map((row, i) => [nameCell(row.name, row.id), moneyCell(row.debt), currency(row.limit),
-          currency(totalOf(data.receipts.filter(item => item.supplier === row.id && dueDays(item.due) < 0), item => item.total - item.paid)),
-          rowButton('Xem sổ nợ', 'ledger', i)]))) +
+      // Đặc tả QT-11 / Use Case Công nợ: phân loại dư nợ theo tuổi nợ (đến hạn, quá hạn 30/60/90 ngày).
+      block('Sổ công nợ nhà cung cấp', 'Đối chiếu phiếu nhập và tuổi nợ', table(['Nhà cung cấp', 'Phải trả', 'Hạn mức', 'Đến hạn', 'Quá hạn ≤ 30', 'Quá hạn 31–60', 'Quá hạn 61–90', 'Quá hạn > 90', ''],
+        data.suppliers.map((row, i) => {
+          const open = data.receipts.filter(item => item.supplier === row.id && item.paid < item.total);
+          const band = (from, to) => currency(totalOf(open.filter(item => dueDays(item.due) >= from && dueDays(item.due) <= to), item => item.total - item.paid));
+          return [nameCell(row.name, row.id), moneyCell(row.debt), currency(row.limit), band(0, Infinity), band(-30, -1), band(-60, -31),
+            band(-90, -61), band(-Infinity, -91), rowButton('Xem sổ nợ', 'ledger', i)];
+        }))) +
       gridTable(view, data.rows, (row, i) =>
         [code(row.id), nameCell(row.recipient, row.note), moneyCell(row.total), dateCell(row.date), pill(row.status), rowButton('Xem chứng từ', 'detail', i) +
           (row.status === 'pending' ? canBtn('finance.approve', 'Xét duyệt', 'approve', i) : '')], { filter: ['pending', 'approved', 'rejected'] });
@@ -381,7 +416,8 @@ screens.finance = {
         const target = node.querySelector('#payable-list');
         const update = () => {
           const selected = data.suppliers.find(row => row.id === supplier.value);
-          const available = data.receipts.filter(row => row.supplier === supplier.value && row.paid < row.total &&
+          // Đặc tả QT-11 bước 4: chỉ hiển thị phiếu nhập đã đến hạn, còn dư nợ và chưa nằm trong lệnh chi chờ duyệt.
+          const available = data.receipts.filter(row => row.supplier === supplier.value && row.paid < row.total && row.due <= localDay() &&
             !data.rows.some(payment => payment.status === 'pending' && payment.lines.some(line => line.receipt === row.id)));
           target.innerHTML = (selected ? info('Tài khoản thụ hưởng · ' + (selected.bank || 'Chưa khai báo')) : '') +
             (available.length ? table(['Chọn', 'Phiếu nhập', 'Hạn', 'Dư nợ', 'Thực chi'], available.map(row => [

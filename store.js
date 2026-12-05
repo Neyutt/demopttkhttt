@@ -217,6 +217,16 @@ function seed() {
   };
 }
 
+// Nhóm hàng mà mỗi nhà cung cấp được phép cung cấp. Dữ liệu cũ chưa có trường này thì suy ra từ các sản phẩm đang gán,
+// nên không phát sinh vi phạm ngay khi nạp.
+function fillSupplierCategories(data) {
+  for (const supplier of data.suppliers) {
+    if (Array.isArray(supplier.categories)) continue;
+    supplier.categories = [...new Set(data.products.filter(row => row.supplier === supplier.id).map(row => row.category))];
+  }
+  return data;
+}
+
 function openStore() {
   const file = process.env.QLST_DATA_FILE || path.join(__dirname, '.data', 'store.json');
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -225,7 +235,8 @@ function openStore() {
     fs.writeFileSync(temp, JSON.stringify(data, null, 2) + '\n', { mode: 0o600 });
     fs.renameSync(temp, file);
   };
-  const data = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : seed();
+  const data = fillSupplierCategories(fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : seed());
+  data.notifications ||= [];
   if (!fs.existsSync(file)) save(data);
   return { data, save };
 }
