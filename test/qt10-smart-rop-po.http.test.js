@@ -284,3 +284,122 @@ test('Giao diện: hộp thoại ask() luôn gửi yêu cầu lưu, kể cả kh
   assert.equal(calls.length, 2);
   assert.deepEqual(received, { id: 'KQ' }, 'onResult nhận kết quả sau khi lưu');
 });
+
+// ---- Sửa lỗi sau rà soát QT-10 (đối chiếu đặc tả 2.3.2.11, 2.3.2.12, QT-10 dòng thay thế, Hình 3.19) ----
+
+const isoDay = offset => new Date(Date.now() + 7 * 3600000 + offset * 86400000).toISOString().slice(0, 10);
+async function receive(srv, order, product, quantity, doc) {
+  const warehouse = await srv.as('nvkho01');
+  const view = ok(await warehouse.view('receipts'));
+  const place = view.positions.find(row => row.area === 'storage' && row.status === 'active' && (!row.product || row.product === product));
+  const line = order.lines.find(row => row.product === product);
+  return warehouse.act('receipts.create', { supplier: order.supplier, po: order.id, doc, due: isoDay(10), lines: [{ product, location: place.id,
+    batch: 'LOT-' + doc, expiry: isoDay(60), manufactured: isoDay(0), quantity, declared: quantity, cost: line.cost }] });
+}
+
+test('Số lượng tối thiểu không chia hết quy cách: gợi ý làm tròn lên bội số quy cách, trình đúng gợi ý không bị chặn (2.3.2.11 bước 8)', async t => {
+  const { buyer } = await fresh(t);
+  const vinamilk = ok(await buyer.view('suppliers')).rows.find(row => row.id === 'NCC_VNM');
+  ok(await buyer.act('suppliers.save', { ...vinamilk, pack: 6, moq: 100 }));
+  const sp009 = ok(await buyer.view('proposals')).predictions.find(row => row.product === 'SP009');
+  assert.equal(sp009.suggested, 102, 'Cần 50, tối thiểu 100, quy cách 6 → 102 (bội số 6 nhỏ nhất ≥ 100)');
+  ok(await buyer.act('proposals.generate', { supplier: 'NCC_VNM' }));
+  const draft = await draftOf(buyer, 'NCC_VNM');
+  assert.equal(draft.lines[0].suggested, 102);
+  ok(await submitAsSuggested(buyer, draft), 'Trình đúng gợi ý phải hợp lệ');
+});
+
+test('Bảng ROP: SKU trên ROP là "Đủ tồn", gợi ý 0; SKU đang trong phiếu nháp được gắn mã phiếu (Hình 3.19, 2.3.2.11 bước 7)', async t => {
+  const { buyer } = await fresh(t);
+  let view = ok(await buyer.view('proposals'));
+  for (const row of view.predictions) {
+    assert.equal(row.belowRop, row.stock + row.incoming <= row.rop, row.product);
+    if (!row.belowRop) assert.equal(row.suggested, 0, row.product + ': chưa chạm ROP thì số lượng đề xuất 0');
+  }
+  assert.equal(view.predictions.find(row => row.product === 'SP007').suggested, 0, 'SP007 tồn 40 > ROP 27');
+  const created = ok(await buyer.act('proposals.generate', {})).created;
+  const generated = new Set(created.map(row => row.product));
+  // Mọi SKU có gợi ý trên bảng (chưa có phiếu mở) đều được Tính đề xuất đưa vào phiếu: bảng và kết quả không còn lệch nhau.
+  assert.deepEqual([...generated].sort(), view.predictions.filter(row => row.suggested && !row.pendingOrder).map(row => row.product).sort());
+  view = ok(await buyer.view('proposals'));
+  const sp004 = view.predictions.find(row => row.product === 'SP004');
+  assert.equal(sp004.draftRef, created.find(row => row.product === 'SP004').proposal);
+  assert.equal(sp004.pendingOrder, '', 'Phiếu nháp không mang nhãn chờ duyệt');
+});
+
+test('Hủy phiếu nháp: bắt buộc lý do, chuyển Đã hủy, không trình được nữa; SKU được tính lại ở lần sau; đơn bị trả lại cũng hủy theo', async t => {
+  const { buyer, manager } = await fresh(t);
+  ok(await buyer.act('proposals.generate', {}));
+  const draft = await draftOf(buyer, 'NCC_DALAT');
+  fails(await buyer.act('proposals.cancel', { id: draft.id }), 400, /Lý do hủy phiếu/);
+  fails(await manager.act('proposals.cancel', { id: draft.id, reason: 'x' }), 403);
+  const cancelled = ok(await buyer.act('proposals.cancel', { id: draft.id, reason: 'Đổi sang nhà cung cấp khác' }));
+  assert.equal(cancelled.status, 'cancelled');
+  assert.equal(cancelled.cancelReason, 'Đổi sang nhà cung cấp khác');
+  fails(await submitAsSuggested(buyer, draft), 409);
+  fails(await buyer.act('proposals.cancel', { id: draft.id, reason: 'Lần hai' }), 409);
+  const again = ok(await buyer.act('proposals.generate', { supplier: 'NCC_DALAT' }));
+  assert.deepEqual(again.created.map(row => row.product), ['SP004'], 'SKU của phiếu đã hủy được Smart ROP xét lại');
+  assert.notEqual(again.created[0].proposal, draft.id, 'Phiếu mới, không gộp vào phiếu đã hủy');
+
+  // Phiếu bị Quản lý trả lại rồi hủy: đơn PO gắn với phiếu cũng chuyển Đã hủy, không còn treo ở Nháp.
+  const next = await draftOf(buyer, 'NCC_DALAT');
+  const order = ok(await submitAsSuggested(buyer, next));
+  ok(await manager.act('po.approve', { id: order.id, version: order.version, decision: 'returned', reason: 'Xem lại' }));
+  ok(await buyer.act('proposals.cancel', { id: next.id, reason: 'Không cần nhập nữa' }));
+  assert.equal(ok(await manager.view('po')).rows.find(row => row.id === order.id).status, 'cancelled');
+});
+
+test('Rút lại đơn chờ duyệt: về Nháp, Quản lý được báo; màn hình duyệt cũ bị khóa lạc quan chặn và báo trạng thái hiện tại (2.3.2.12 bước 8)', async t => {
+  const { buyer, manager } = await fresh(t);
+  ok(await buyer.act('proposals.generate', {}));
+  const draft = await draftOf(buyer, 'NCC_VNM');
+  const order = ok(await submitAsSuggested(buyer, draft));
+  fails(await buyer.act('proposals.withdraw', { id: draft.id }), 400, /Lý do rút lại/);
+  const withdrawn = ok(await buyer.act('proposals.withdraw', { id: draft.id, reason: 'NCC báo đổi giá' }));
+  assert.equal(withdrawn.status, 'draft');
+  assert.equal(ok(await buyer.view('proposals')).rows.find(row => row.id === draft.id).status, 'draft');
+  assert.ok(ok(await manager.view('dashboard')).notifications.some(item => item.text.includes('rút lại') && item.text.includes('NCC báo đổi giá')));
+  // Quản lý vẫn đang mở hộp thoại với phiên bản cũ.
+  fails(await manager.act('po.approve', { id: order.id, version: order.version, decision: 'approved' }), 409, /trạng thái hiện tại: Nháp.*tải lại/);
+  const resent = ok(await submitAsSuggested(buyer, draft));
+  assert.equal(resent.id, order.id, 'Gửi lại trên cùng đơn');
+  ok(await manager.act('po.approve', { id: order.id, version: resent.version, decision: 'approved' }));
+  fails(await buyer.act('proposals.withdraw', { id: draft.id, reason: 'Muộn' }), 409, /Trạng thái hiện tại/);
+});
+
+test('Phê duyệt: NCC ngừng hoạt động và vượt hạn mức báo hai lý do riêng (2.3.2.12 bước 5, bước 8)', async t => {
+  const { buyer, manager } = await fresh(t);
+  const vinamilk = ok(await buyer.view('suppliers')).rows.find(row => row.id === 'NCC_VNM');
+  ok(await buyer.act('suppliers.save', { ...vinamilk, status: 'inactive' }));
+  fails(await manager.act('po.approve', { id: 'PO-001', version: 1, decision: 'approved' }), 400, /ngừng hoạt động.*Trả lại/);
+  ok(await buyer.act('suppliers.save', { ...vinamilk, status: 'active', limit: vinamilk.debt + 1000 }));
+  fails(await manager.act('po.approve', { id: 'PO-001', version: 1, decision: 'approved' }), 400, /vượt hạn mức.*Giảm số lượng, trả lại hoặc từ chối/);
+});
+
+test('NCC không đủ hàng: NV mua hàng đóng phần chưa giao, báo Quản lý; phần đóng không còn là hàng đang về, không nhập thêm được (QT-10 dòng thay thế bước 5)', async t => {
+  const { srv, buyer, manager } = await fresh(t);
+  ok(await buyer.act('proposals.generate', {}));
+  const draft = await draftOf(buyer, 'NCC_VNM');
+  const order = ok(await submitAsSuggested(buyer, draft));
+  const approved = ok(await manager.act('po.approve', { id: order.id, version: order.version, decision: 'approved' }));
+  const sent = ok(await buyer.act('po.send', { id: order.id, reference: 'Email' }));
+  ok(await receive(srv, sent, 'SP009', 24, 'GH-THIEU1'), 'Nhập một phần');
+  let po = ok(await buyer.view('po')).rows.find(row => row.id === order.id);
+  assert.equal(po.status, 'partial');
+  assert.equal(ok(await buyer.view('proposals')).predictions.find(row => row.product === 'SP009').incoming, 30);
+
+  fails(await manager.act('po.close', { id: order.id, reason: 'x' }), 403, undefined);
+  fails(await buyer.act('po.close', { id: order.id }), 400, /Phản hồi của nhà cung cấp/);
+  fails(await buyer.act('po.close', { id: order.id, version: approved.version, reason: 'x' }), 409);
+  const closed = ok(await buyer.act('po.close', { id: order.id, version: po.version, reason: 'Vinamilk chỉ giao được 24 hộp đợt này' }));
+  assert.equal(closed.status, 'closed');
+  assert.deepEqual(closed.closedLines, [{ product: 'SP009', quantity: 30 }]);
+  assert.equal(closed.lines[0].received, 24, 'Hàng đã nhập giữ nguyên');
+  assert.equal(ok(await buyer.view('proposals')).predictions.find(row => row.product === 'SP009').incoming, 0, 'Phần đóng không còn tính là hàng đang về');
+  assert.ok(ok(await manager.view('dashboard')).notifications.some(item => item.text.includes('đã đóng phần chưa giao') && item.text.includes('SP009: 30')));
+  fails(await receive(srv, closed, 'SP009', 6, 'GH-THIEU2'), 409, /trạng thái "Đã đóng"/);
+  fails(await buyer.act('po.close', { id: order.id, reason: 'Lần hai' }), 409);
+  po = ok(await buyer.view('po')).rows.find(row => row.id === order.id);
+  assert.equal(po.closeReason, 'Vinamilk chỉ giao được 24 hộp đợt này');
+});

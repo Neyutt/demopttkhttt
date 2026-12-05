@@ -147,8 +147,13 @@ const views = {
   scales: data => ({ products: data.products.filter(row => row.plu && active(row)).map(({ id, name, plu, units }) => ({ id, name, plu, units })), scale: data.scale }),
   stock: data => ({ lots: data.lots, products: productInfo(data), positions: simplePositions(data) }),
   planogram: data => ({ positions: data.positions, products: productInfo(data), lots: data.lots }),
-  receipts: data => ({ receipts: data.receipts, products: productInfo(data), suppliers: shortSuppliers(data),
-    positions: simplePositions(data), orders: data.purchaseOrders.filter(row => ['sent', 'partial'].includes(row.status)) }),
+  // Màn hình nhập kho cần sức chứa và lượng đang chiếm của từng vị trí kho (ràng buộc R3) và nhóm hàng NCC cung cấp,
+  // để hiển thị trực quan ràng buộc ngay khi nhập liệu.
+  receipts: data => ({ receipts: data.receipts, products: productInfo(data),
+    suppliers: shortSuppliers(data).map(row => ({ ...row, categories: data.suppliers.find(item => item.id === row.id).categories || [] })),
+    positions: simplePositions(data), storage: data.positions.filter(row => row.area === 'storage').map(row => ({ id: row.id, product: row.product,
+      status: row.status, capacity: row.capacity, used: qty(sum(data.lots.filter(lot => lot.location === row.id), lot => lot.storage)) })),
+    orders: data.purchaseOrders.filter(row => ['sent', 'partial'].includes(row.status)) }),
   fefo: data => ({ rows: data.transfers, products: productInfo(data), positions: simplePositions(data), needs: shelfNeeds(data) }),
   counts(data, user) {
     const reviewer = data.permissions[user.role].includes('counts.review');
@@ -157,7 +162,8 @@ const views = {
     products: productInfo(data), lots: simpleLots(data), positions: simplePositions(data) };
   },
   disposal: data => ({ rows: data.disposal, lots: data.lots, products: productInfo(data) }),
-  supplierReturns: data => ({ rows: data.supplierReturns, lots: data.lots, products: productInfo(data), suppliers: shortSuppliers(data) }),
+  supplierReturns: data => ({ rows: data.supplierReturns, lots: data.lots.map(lot => ({ ...lot, source: lotSource(data, lot).supplier })),
+    products: productInfo(data), suppliers: shortSuppliers(data) }),
   suppliers: data => ({ rows: data.suppliers, categories: data.categories.map(({ id, name }) => ({ id, name })) }),
   // Màn hình đề xuất cần thêm nhóm hàng của từng NCC để lọc "Tính đề xuất ngay"; không đổi shortSuppliers dùng chung.
   proposals: data => ({ rows: data.proposals, predictions: predictions(data), missing: missingData(data), manualItems: manualItems(data), products: productInfo(data),
@@ -209,10 +215,18 @@ const orderTotal = (lines, vatPercent, shipping) => {
 const orValue = (value, fallback) => value === undefined || value === null || value === '' ? fallback : value;
 // Mã hiển thị của đơn: số PO khi đã duyệt; khi đang chờ duyệt dùng mã phiếu đề xuất gốc.
 const poRef = row => row.poNo || row.proposal || row.id;
+// Tên trạng thái đơn/phiếu mua hàng dùng trong thông báo lỗi gửi người dùng.
+const statusLabel = { draft: 'Nháp', pending: 'Chờ duyệt', approved: 'Đã duyệt', rejected: 'Bị từ chối', sent: 'Đã gửi',
+  partial: 'Nhập một phần', done: 'Hoàn tất', closed: 'Đã đóng', cancelled: 'Đã hủy' };
 // Số PO chính thức: cấp tuần tự khi duyệt (PO-003, PO-004, …), chỉ tính các số dạng PO-nnn.
 function nextPoNo(data) {
   const used = data.purchaseOrders.map(row => /^PO-(\d{3})$/.exec(row.poNo || row.id)).filter(Boolean).map(match => Number(match[1]));
   return 'PO-' + String(Math.max(0, ...used) + 1).padStart(3, '0');
+}
+// Số lượng đặt hợp lệ nhỏ nhất đáp ứng nhu cầu: không thấp hơn số lượng tối thiểu và luôn là bội số của quy cách đóng gói.
+// Ví dụ quy cách 6, tối thiểu 100, cần 20 → 102 (không phải 100, vì 100 không chia hết cho 6 và sẽ bị chặn khi gửi duyệt).
+function roundOrder(need, pack, moq) {
+  return qty(Math.ceil(qty(Math.max(need, moq) / pack) - 1e-9) * pack);
 }
 function orderRule(line, quantity) {
   const pack = line.pack || 1;
@@ -251,13 +265,18 @@ function predictions(data) {
       .flatMap(row => row.lines).filter(row => row.product === product.id), row => row.quantity - row.received);
     const rop = Math.ceil(rate * supplier.lead + product.safety);
     const target = rop + ORDER_CYCLE_DAYS * rate;
-    const need = Math.max(0, target - stock - incoming);
+    // Đặc tả 2.3.2.11 bước 7: chỉ mặt hàng có tồn khả dụng (gồm hàng đang về) <= ROP mới cần đặt bổ sung.
+    // Mặt hàng còn trên ROP hiển thị "Đủ tồn", số lượng đề xuất 0 (Hình 3.19).
+    const belowRop = stock + incoming <= rop;
+    const need = belowRop ? Math.max(0, target - stock - incoming) : 0;
     const pack = supplier.pack || 1;
     const moq = supplier.moq || 1;
-    const suggested = need > 0 ? Math.max(moq, Math.ceil(need / pack) * pack) : 0;
+    const suggested = need > 0 ? roundOrder(need, pack, moq) : 0;
     const open = data.purchaseOrders.find(row => row.status === 'pending' && row.lines.some(line => line.product === product.id));
+    const draft = data.proposals.find(row => row.status === 'draft' && row.lines.some(line => line.product === product.id));
     return [{ product: product.id, supplier: supplier.id, stock, incoming, rate, estimated: !observed, lead: supplier.lead,
-      safety: product.safety, rop, target: qty(target), pack, moq, suggested, cost: product.cost, pendingOrder: open ? poRef(open) : '' }];
+      safety: product.safety, rop, target: qty(target), pack, moq, belowRop, suggested, cost: product.cost,
+      pendingOrder: open ? poRef(open) : '', draftRef: draft ? draft.id : '' }];
   });
 }
 
@@ -381,44 +400,78 @@ register('suppliers.save', 'suppliers.write', (data, args) => {
   }, 'NCC');
 });
 
+// Nhóm hàng NCC khai báo cung cấp (Bảng 3.18). Nhập sai NCC sẽ ghi công nợ cho nhầm đơn vị nên phải chặn.
+const suppliedBy = (supplier, product) => (supplier.categories || []).includes(product.category);
+// Lỗi ở một dòng lô: thêm "Dòng n · SKU" vào đầu thông báo để Nhân viên kho biết sửa dòng nào.
+function onLine(index, product, work) {
+  try { return work(); } catch (error) {
+    if (error.status) error.message = 'Dòng ' + (index + 1) + (product ? ' · ' + product : '') + ': ' + error.message;
+    throw error;
+  }
+}
+
+// QT-06 / use case Nhập kho hàng hóa theo lô (sơ đồ tuần tự 3.12): kiểm quyền → kiểm PO → kiểm từng dòng lô (sản phẩm, lô,
+// NSX/EXP, vị trí, sức chứa) → tạo phiếu, tạo/tăng tồn lô → cập nhật trạng thái PO → nhật ký. Một lỗi bất kỳ thì không ghi gì.
 register('receipts.create', 'receipts.create', (data, args, user) => {
   const supplier = find(data.suppliers, args.supplier, 'Nhà cung cấp');
-  check(active(supplier), 'Nhà cung cấp đã ngừng giao dịch.');
-  const doc = str(args.doc, 'Chứng từ giao hàng');
-  check(!data.receipts.some(row => row.supplier === args.supplier && row.doc === doc), 'Chứng từ giao hàng đã được ghi nhận.');
+  check(active(supplier), supplier.name + ' đã ngừng giao dịch, không nhập kho được.');
+  const doc = str(args.doc, 'Số chứng từ giao hàng', true, 50);
+  // Biên bản hàng không đạt (BB-NH) dùng chung số chứng từ với phần hàng đạt của cùng chuyến giao, nên không tính là trùng.
+  const used = data.receipts.find(row => row.supplier === supplier.id && row.doc === doc && !row.incident);
+  check(!used, 'Chứng từ ' + doc + ' của ' + supplier.name + ' đã được nhập ở phiếu ' + (used?.id || '') + '. Kiểm tra lại số chứng từ.');
   const due = date(args.due, 'Hạn thanh toán');
+  check(due >= day(), 'Hạn thanh toán không được trước ngày nhập kho.');
   const po = args.po ? find(data.purchaseOrders, args.po, 'Đơn đặt hàng') : null;
   if (po) {
-    ensureStatus(po, 'sent', 'partial');
-    check(po.supplier === supplier.id, 'Đơn đặt hàng thuộc nhà cung cấp khác.');
+    check(['sent', 'partial'].includes(po.status), 'Đơn ' + poRef(po) + ' đang ở trạng thái "' + (statusLabel[po.status] || po.status) +
+      '": chỉ nhập được đơn đã gửi NCC hoặc đang nhập một phần.', 409);
+    check(po.supplier === supplier.id, 'Đơn ' + poRef(po) + ' thuộc nhà cung cấp khác.');
   }
-  const lines = list(args.lines, 'Chi tiết nhập').map(line => {
+  const lines = list(args.lines, 'Chi tiết lô hàng').map((line, index) => onLine(index, line?.product, () => {
     const product = find(data.products, line.product, 'Sản phẩm');
-    const place = find(data.positions, line.location, 'Vị trí lưu trữ');
-    check(active(place) && place.area === 'storage' && (!place.product || place.product === product.id), 'Vị trí nhập không hợp lệ.');
-    const batch = str(line.batch, 'Mã lô', true, 48).toUpperCase();
-    const expiry = date(line.expiry, 'Hạn sử dụng');
+    check(active(product), product.name + ' đang ngừng kinh doanh.');
+    check(suppliedBy(supplier, product), product.name + ' không thuộc nhóm hàng ' + supplier.name + ' cung cấp.');
+    const batch = str(line.batch, 'Mã lô', true, 30).toUpperCase();
     const manufactured = date(line.manufactured, 'Ngày sản xuất');
+    const expiry = date(line.expiry, 'Hạn sử dụng');
+    // Ràng buộc R2 (Bảng 3.36): EXP > NSX. Hàng quá hạn không nhập kho mà lập biên bản hàng không đạt (dòng sự kiện phụ bước 2).
+    check(manufactured <= day(), 'Ngày sản xuất ' + manufactured + ' sau ngày hôm nay.');
+    check(expiry > manufactured, 'Hạn sử dụng phải sau ngày sản xuất (EXP > NSX).');
+    check(expiry > day(), 'Lô ' + batch + ' đã hết hạn (HSD ' + expiry + '). Không nhập kho; dùng "Hàng không đạt" để lập biên bản.');
+    const place = find(data.positions, line.location, 'Vị trí lưu trữ');
+    check(place.area === 'storage', place.id + ' là vị trí quầy kệ; hàng nhập phải vào vị trí kho lưu trữ.');
+    check(active(place), 'Vị trí ' + place.id + ' đang ngừng sử dụng.');
+    check(!place.product || place.product === product.id, 'Vị trí ' + place.id + ' dành riêng cho ' + place.product + '.');
     const quantity = amount(line.quantity, 'Lượng thực nhận');
     const declared = amount(line.declared, 'Lượng theo chứng từ', 0);
     const cost = money(line.cost, 'Đơn giá nhập', 1);
-    const reason = str(line.reason, 'Lý do chênh lệch', quantity !== declared);
-    check(expiry > day() && manufactured <= day() && manufactured < expiry, 'Lô quá hạn hoặc sai ngày sản xuất.');
-    const occupied = sum(data.lots.filter(row => row.location === place.id), row => row.storage);
-    check(qty(occupied + quantity) <= place.capacity, 'Lượng nhập vượt sức chứa vị trí ' + place.id + '.');
+    const ordered = po ? po.lines.find(row => row.product === product.id) : null;
     if (po) {
-      const ordered = po.lines.find(row => row.product === product.id);
-      check(ordered && qty(quantity + ordered.received) <= ordered.quantity, 'Lượng thực nhận vượt lượng còn lại của PO.');
-      ordered.received = qty(ordered.received + quantity);
+      check(ordered, product.name + ' không có trong đơn ' + poRef(po) + '.');
+      const left = qty(ordered.quantity - ordered.received);
+      check(quantity <= left, 'Thực nhận ' + quantity + ' vượt lượng còn lại ' + left + ' của đơn ' + poRef(po) + '.');
     }
+    // Đối chiếu chứng từ / PO (dòng sự kiện phụ bước 3): lệch số lượng hoặc đơn giá khác PO thì bắt buộc ghi lý do đã thống nhất với NCC.
+    const priceChanged = Boolean(ordered && cost !== ordered.cost);
+    const reason = str(line.reason, quantity !== declared ? 'Lý do chênh lệch (thực nhận ' + quantity + ' ≠ chứng từ ' + declared + ')'
+      : 'Lý do đơn giá khác giá PO ' + ordered?.cost, quantity !== declared || priceChanged);
+    // Ràng buộc R3 (Bảng 3.37): tổng tồn tại một vị trí không vượt sức chứa tối đa.
+    const occupied = qty(sum(data.lots.filter(row => row.location === place.id), row => row.storage));
+    check(qty(occupied + quantity) <= place.capacity, 'Vị trí ' + place.id + ' còn trống ' + qty(place.capacity - occupied) + '/' +
+      place.capacity + ', không đủ chứa ' + quantity + '. Chọn vị trí khác hoặc tách lô.');
     const existing = data.lots.find(row => row.id === batch);
     check(!existing || (existing.product === product.id && existing.location === place.id && existing.expiry === expiry &&
-      existing.manufactured === manufactured), 'Mã lô đã tồn tại với thông tin khác.');
+      existing.manufactured === manufactured), 'Mã lô ' + batch + ' đã có (' + (existing?.product || '') + ', vị trí ' +
+      (existing?.location || '') + ', NSX ' + (existing?.manufactured || '') + ', HSD ' + (existing?.expiry || '') +
+      ') khác thông tin đang nhập. Kiểm tra lại mã lô trên bao bì.');
+    if (ordered) ordered.received = qty(ordered.received + quantity);
     if (existing) tracked(existing, 'storage', quantity);
-    else data.lots.push({ id: batch, product: product.id, location: place.id, shelf: '', expiry, manufactured, storage: quantity, floor: 0, version: 1 });
+    else data.lots.push({ id: batch, product: product.id, location: place.id, shelf: '', expiry, manufactured, storage: quantity, floor: 0,
+      received: day(), version: 1 });
     return { product: product.id, batch, quantity, declared, cost, reason, location: place.id, expiry, manufactured };
-  });
-  if (po) po.status = po.lines.every(row => row.received === row.quantity) ? 'done' : 'partial';
+  }));
+  // Nhập theo PO làm đổi lượng còn lại của đơn: tăng phiên bản để thao tác đóng đơn mở từ trước bị khóa lạc quan chặn.
+  if (po) Object.assign(po, { status: po.lines.every(row => row.received === row.quantity) ? 'done' : 'partial', version: (po.version || 1) + 1 });
   const total = Math.round(sum(lines, row => row.cost * row.quantity));
   // Ràng buộc CSDL NhaCungCap: congNoHienTai <= hanMucCongNo. Nhập kho làm tăng công nợ nên không được vượt hạn mức.
   check(supplier.debt + total <= supplier.limit, 'Phiếu nhập làm công nợ ' + supplier.name + ' vượt hạn mức ' +
@@ -431,9 +484,10 @@ register('receipts.create', 'receipts.create', (data, args, user) => {
 register('receipts.incident', 'receipts.create', (data, args, user) => {
   const supplier = find(data.suppliers, args.supplier, 'Nhà cung cấp');
   const product = find(data.products, args.product, 'Sản phẩm');
-  const doc = str(args.doc, 'Chứng từ giao hàng');
+  check(suppliedBy(supplier, product), product.name + ' không thuộc nhóm hàng ' + supplier.name + ' cung cấp.');
+  const doc = str(args.doc, 'Số chứng từ giao hàng', true, 50);
   const incident = {
-    product: product.id, batch: str(args.batch, 'Mã lô', true, 48), quantity: amount(args.quantity, 'Số lượng từ chối'),
+    product: product.id, batch: str(args.batch, 'Mã lô', true, 30).toUpperCase(), quantity: amount(args.quantity, 'Số lượng từ chối'),
     reason: str(args.reason, 'Tình trạng và phương án xử lý'), contact: str(args.contact, 'Đầu mối thông báo NCC')
   };
   const record = post(data.receipts, 'BB-NH', { supplier: supplier.id, doc, due: day(), total: 0, paid: 0, status: 'rejected',
@@ -539,15 +593,60 @@ register('counts.review', 'counts.review', (data, args, user) => {
   return Object.assign(row, { status: 'done', reviewer: user.id });
 });
 
+// Nguồn của một lô: phiếu nhập đã ghi lô này (NCC, đơn giá nhập); lô dữ liệu mẫu chưa có phiếu thì lấy NCC chính của sản phẩm.
+function lotSource(data, lot) {
+  const product = data.products.find(row => row.id === lot.product);
+  const receipt = data.receipts.find(row => !row.incident && (row.lines || []).some(line => line.batch === lot.id));
+  const line = receipt?.lines.find(item => item.batch === lot.id);
+  return { supplier: receipt?.supplier || product?.supplier || '', receipt: receipt?.id || '', cost: line ? line.cost : product?.cost || 0 };
+}
+
+// Mục 4.3.14: kho bàn giao hàng trả thực tế thì cấn trừ công nợ NCC. Trừ vào dư nợ phiếu nhập để công nợ NCC luôn bằng tổng dư nợ
+// phiếu nhập (sổ QT-11): ưu tiên phiếu không nằm trong lệnh chi chờ duyệt, phiếu đã nhập chính lô này, rồi phiếu đến hạn sớm hơn.
+function creditSupplier(data, row) {
+  const supplier = find(data.suppliers, row.supplier, 'Nhà cung cấp');
+  const held = id => data.payments.find(payment => payment.status === 'pending' && payment.lines.some(line => line.receipt === id));
+  const source = lotSource(data, { id: row.lot, product: data.lots.find(lot => lot.id === row.lot)?.product }).receipt;
+  const open = data.receipts.filter(receipt => receipt.supplier === supplier.id && receipt.total > receipt.paid)
+    .sort((a, b) => Boolean(held(a.id)) - Boolean(held(b.id)) || (b.id === source) - (a.id === source) || a.due.localeCompare(b.due));
+  let left = row.value;
+  const credits = [];
+  for (const receipt of open) {
+    if (!left) break;
+    const value = Math.min(left, receipt.total - receipt.paid);
+    receipt.paid += value;
+    receipt.credit = (receipt.credit || 0) + value;
+    left -= value;
+    credits.push({ receipt: receipt.id, value });
+  }
+  const credited = row.value - left;
+  supplier.debt -= credited;
+  const blocked = [...new Set(credits.map(item => held(item.receipt)?.id).filter(Boolean))];
+  notify(data, 'accountant', 'Phiếu trả hàng ' + row.id + ' đã cấn trừ ' + credited + ' ₫ công nợ ' + supplier.name +
+    (credits.length ? ' (' + credits.map(item => item.receipt).join(', ') + ')' : '') + (left ? '; còn ' + left + ' ₫ chưa cấn trừ, đề nghị NCC hoàn tiền' : '') +
+    (blocked.length ? '. Lệnh chi ' + blocked.join(', ') + ' cần từ chối và lập lại vì dư nợ đã thay đổi.' : '.'), row.id);
+  return { credits, credited, uncredited: left };
+}
+
 for (const [module, prefix] of [['disposal', 'XH'], ['supplierReturns', 'TRN']]) {
   register(module + '.create', module + '.create', (data, args, user) => {
     const lot = find(data.lots, args.lot, 'Lô hàng');
     const area = select(args.area, ['storage', 'floor'], 'Khu vực');
     const quantity = amount(args.quantity, 'Số lượng');
     check((user.role !== 'floor' || area === 'floor') && lot[area] >= quantity, 'Số lượng hoặc khu vực không hợp lệ.');
-    const supplier = module === 'supplierReturns' ? find(data.suppliers, args.supplier, 'Nhà cung cấp').id : '';
+    const product = find(data.products, lot.product);
+    let supplier = '', cost = product.cost;
+    if (module === 'supplierReturns') {
+      // Chỉ trả hàng cho đúng NCC đã giao lô này; giá trị trả theo đơn giá nhập để cấn trừ công nợ đúng số.
+      const picked = find(data.suppliers, args.supplier, 'Nhà cung cấp');
+      const source = lotSource(data, lot);
+      check(picked.id === source.supplier, 'Lô ' + lot.id + ' do ' + (data.suppliers.find(row => row.id === source.supplier)?.name || 'nhà cung cấp khác') +
+        ' giao' + (source.receipt ? ' (phiếu nhập ' + source.receipt + ')' : '') + '; chỉ trả lại cho đúng nhà cung cấp này.');
+      supplier = picked.id;
+      cost = source.cost;
+    }
     return post(data[module], prefix, { lot: lot.id, area, quantity, supplier, status: 'pending',
-      reason: str(args.reason, 'Lý do'), value: Math.round(quantity * find(data.products, lot.product).cost), by: user.id });
+      reason: str(args.reason, 'Lý do'), value: Math.round(quantity * cost), by: user.id });
   });
   register(module + '.approve', module + '.approve', (data, args, user) => {
     const row = find(data[module], args.id);
@@ -561,7 +660,8 @@ for (const [module, prefix] of [['disposal', 'XH'], ['supplierReturns', 'TRN']])
     ensureStatus(row, 'approved');
     const lot = find(data.lots, row.lot, 'Lô hàng');
     tracked(lot, row.area, -row.quantity);
-    return Object.assign(row, { status: 'done', execution: str(args.reason, 'Chứng từ / minh chứng thực hiện'), executor: user.id, executedAt: now() });
+    Object.assign(row, { status: 'done', execution: str(args.reason, 'Chứng từ / minh chứng thực hiện'), executor: user.id, executedAt: now() });
+    return module === 'supplierReturns' ? Object.assign(row, creditSupplier(data, row)) : row;
   });
 }
 
@@ -707,10 +807,39 @@ register('proposals.submit', 'proposals.write', (data, args, user) => {
   return order;
 });
 
+// Hủy phiếu đề xuất đang Nháp khi không cần đặt nữa (kể cả phiếu bị Quản lý trả lại). Bắt buộc lý do; SKU được giải phóng
+// để lần tính Smart ROP sau xét lại. Đơn PO đã trả về Nháp gắn với phiếu cũng được hủy theo, không còn treo trong danh sách.
+register('proposals.cancel', 'proposals.write', (data, args, user) => {
+  const row = find(data.proposals, args.id, 'Phiếu đề xuất');
+  ensureStatus(row, 'draft');
+  const reason = str(args.reason, 'Lý do hủy phiếu');
+  Object.assign(row, { status: 'cancelled', cancelReason: reason, cancelledBy: user.id, cancelledAt: now() });
+  const order = data.purchaseOrders.find(item => item.proposal === row.id && item.status === 'draft');
+  if (order) Object.assign(order, { status: 'cancelled', note: reason, version: (order.version || 1) + 1 });
+  return row;
+});
+
+// Rút lại đơn đang Chờ duyệt để sửa tiếp (đặc tả 2.3.2.12 bước 8 nhắc trường hợp đơn "bị rút lại"). Đơn và phiếu về Nháp,
+// phiên bản tăng nên màn hình duyệt đang mở của Quản lý sẽ bị khóa lạc quan chặn lại. Quản lý được thông báo.
+register('proposals.withdraw', 'proposals.write', (data, args, user) => {
+  const row = find(data.proposals, args.id, 'Phiếu đề xuất');
+  ensureStatus(row, 'pending');
+  const order = data.purchaseOrders.find(item => item.proposal === row.id && item.status === 'pending');
+  check(order, 'Đơn đã được Quản lý xử lý, không thể rút lại. Hãy tải lại danh sách.', 409);
+  const reason = str(args.reason, 'Lý do rút lại');
+  Object.assign(order, { status: 'draft', note: 'Rút lại: ' + reason, version: (order.version || 1) + 1 });
+  Object.assign(row, { status: 'draft', returnNote: '', withdrawnBy: user.id, withdrawnAt: now() });
+  notify(data, 'manager', 'Đơn ' + poRef(order) + ' đã được rút lại để chỉnh sửa: ' + reason, poRef(order));
+  return order;
+});
+
 register('po.approve', 'po.approve', (data, args, user) => {
   const row = find(data.purchaseOrders, args.id, 'Đơn đặt hàng');
-  ensureStatus(row, 'pending');
-  checkVersion(row, args.version);
+  // Đặc tả 2.3.2.12 bước 8 / sơ đồ 3.22 bước 12a: đơn đã được duyệt, bị rút lại hoặc thay đổi bởi người khác thì từ chối,
+  // báo trạng thái hiện tại và yêu cầu tải lại danh sách.
+  const stale = row.status !== 'pending' || (args.version !== undefined && Number(args.version) !== (row.version || 1));
+  check(!stale, 'Đơn đã được xử lý hoặc thay đổi bởi người khác (trạng thái hiện tại: ' + (statusLabel[row.status] || row.status) +
+    '). Hãy tải lại danh sách trước khi thao tác.', 409);
   check(row.by !== user.id, 'Người lập không được tự duyệt đơn.', 403);
   const decision = select(args.decision, ['approved', 'returned', 'rejected'], 'Quyết định');
   const supplier = find(data.suppliers, row.supplier, 'Nhà cung cấp');
@@ -733,8 +862,11 @@ register('po.approve', 'po.approve', (data, args, user) => {
   // Đơn cũ chưa ghi VAT được tính theo mức VAT mặc định, để tổng tiền không đổi âm thầm khi duyệt.
   Object.assign(row, { vatPercent: row.vatPercent ?? DEFAULT_VAT_PERCENT, shipping: row.shipping ?? 0 },
     orderTotal(row.lines, row.vatPercent ?? DEFAULT_VAT_PERCENT, row.shipping ?? 0));
-  check(decision !== 'approved' || (active(supplier) && supplier.debt + row.total <= supplier.limit),
-    'Tổng giá trị vượt hạn mức công nợ của nhà cung cấp hoặc nhà cung cấp đang ngừng hoạt động.');
+  check(decision !== 'approved' || active(supplier),
+    supplier.name + ' đang ngừng hoạt động, không thể phê duyệt. Chọn "Trả lại" để Nhân viên mua hàng đổi nhà cung cấp.');
+  check(decision !== 'approved' || supplier.debt + row.total <= supplier.limit,
+    'Công nợ hiện tại ' + supplier.debt + ' ₫ cộng tổng đơn ' + row.total + ' ₫ vượt hạn mức ' + supplier.limit +
+    ' ₫. Giảm số lượng, trả lại hoặc từ chối đơn.');
   const approving = decision === 'approved';
   const reason = str(args.reason, approving ? 'Ghi chú duyệt' : 'Lý do trả về / từ chối', !approving);
   const proposal = data.proposals.find(item => item.id === row.proposal);
@@ -761,7 +893,27 @@ register('po.approve', 'po.approve', (data, args, user) => {
 register('po.send', 'po.send', (data, args, user) => {
   const row = find(data.purchaseOrders, args.id, 'Đơn đặt hàng');
   ensureStatus(row, 'approved');
-  return Object.assign(row, { status: 'sent', sentBy: user.id, sentAt: now(), dispatch: str(args.reference, 'Kênh / mã gửi PO') });
+  return Object.assign(row, { status: 'sent', sentBy: user.id, sentAt: now(), dispatch: str(args.reference, 'Kênh / mã gửi PO'),
+    version: (row.version || 1) + 1 });
+});
+
+// QT-10 dòng thay thế bước 5 (NCC không đủ hàng): NV mua hàng ghi nhận phản hồi của NCC, đóng phần chưa giao của PO và báo
+// lại Quản lý. Phần đóng không còn tính vào "hàng đang về", nên Smart ROP xét lại mặt hàng ở lần tính sau.
+register('po.close', 'po.send', (data, args, user) => {
+  const row = find(data.purchaseOrders, args.id, 'Đơn đặt hàng');
+  ensureStatus(row, 'approved', 'sent', 'partial');
+  checkVersion(row, args.version);
+  const reason = str(args.reason, 'Phản hồi của nhà cung cấp / lý do đóng đơn');
+  const open = row.lines.filter(line => qty(line.quantity - line.received) > 0);
+  check(open.length > 0, 'Đơn đã nhận đủ hàng, không còn phần nào để đóng.');
+  const closedLines = open.map(line => ({ product: line.product, quantity: qty(line.quantity - line.received) }));
+  for (const line of row.lines) line.closed = qty(line.quantity - line.received);
+  Object.assign(row, { status: 'closed', closedBy: user.id, closedAt: now(), closeReason: reason, closedLines,
+    version: (row.version || 1) + 1 });
+  const supplier = find(data.suppliers, row.supplier, 'Nhà cung cấp');
+  notify(data, 'manager', 'Đơn ' + poRef(row) + ' của ' + supplier.name + ' đã đóng phần chưa giao (' +
+    closedLines.map(line => line.product + ': ' + line.quantity).join(', ') + '). Phản hồi NCC: ' + reason, poRef(row));
+  return row;
 });
 
 function markdownDraft(data, args) {
@@ -913,46 +1065,101 @@ register('complaints.approve', 'complaints.approve', (data, args, user) => {
   return Object.assign(row, { status: 'approved', solution: str(args.solution, 'Phương án giải quyết'), reviewer: user.id });
 });
 
+// QT-11 / use case Theo dõi công nợ & Ủy nhiệm chi (sơ đồ 2.22, 3.33). Lập lệnh chi: chỉ phiếu nhập đã đến hạn, còn dư nợ,
+// chưa nằm trong lệnh chi chờ duyệt khác; số tiền mỗi phiếu ≤ dư nợ còn lại, tổng ≤ công nợ hiện tại (R9). Chưa giảm nợ khi lập.
 register('finance.create', 'finance.create', (data, args, user) => {
   const supplier = find(data.suppliers, args.supplier, 'Nhà cung cấp');
-  const lines = list(args.lines, 'Chứng từ thanh toán').map(line => {
+  // Bước 5: thông tin thụ hưởng lấy từ hồ sơ NCC; thiếu thì không lập được lệnh chi.
+  check(String(supplier.bank || '').trim(), supplier.name + ' chưa khai báo tài khoản ngân hàng thụ hưởng. Cập nhật hồ sơ nhà cung cấp trước khi lập lệnh chi.');
+  // Rẽ nhánh từ bước 8 (sơ đồ 2.22): lệnh bị từ chối được rà soát, điều chỉnh rồi trình lại thành lệnh mới có liên kết lệnh cũ.
+  const previous = args.replaces ? find(data.payments, args.replaces, 'Lệnh chi bị từ chối') : null;
+  if (previous) {
+    check(previous.status === 'rejected' && previous.supplier === supplier.id, 'Chỉ trình lại lệnh chi bị từ chối của cùng nhà cung cấp.');
+    check(!previous.replacedBy, 'Lệnh chi ' + previous.id + ' đã được trình lại thành ' + previous.replacedBy + '.', 409);
+  }
+  const lines = list(args.lines, 'Danh sách phiếu nhập cần thanh toán').map(line => {
     const receipt = find(data.receipts, line.receipt, 'Phiếu nhập kho');
-    check(receipt.supplier === supplier.id && receipt.total > receipt.paid, 'Phiếu nhập không có dư nợ tại nhà cung cấp này.');
-    // Đặc tả QT-11 bước 4: chỉ chọn các hóa đơn nhập đã đến hạn thanh toán.
-    check(receipt.due <= day(), 'Phiếu nhập ' + receipt.id + ' chưa đến hạn thanh toán.');
-    // Đặc tả 2.3.2.19 (rẽ nhánh từ bước 4): dùng đúng câu cảnh báo trong đặc tả.
-    check(!data.payments.some(row => row.status === 'pending' && row.lines.some(item => item.receipt === receipt.id)),
-      'Hóa đơn đã tồn tại trong lệnh chi khác, không thể chọn trùng: phiếu nhập ' + receipt.id + ' đã có lệnh chi chờ duyệt.');
-    return { receipt: receipt.id, value: Math.round(num(line.value, 'Số tiền chi', 1, receipt.total - receipt.paid)) };
+    check(receipt.supplier === supplier.id, 'Phiếu nhập ' + receipt.id + ' thuộc nhà cung cấp khác.');
+    const balance = receipt.total - receipt.paid;
+    check(balance > 0, 'Phiếu nhập ' + receipt.id + ' đã thanh toán đủ, không còn dư nợ.');
+    // Bước 4: chỉ chọn các hóa đơn nhập đã đến hạn thanh toán.
+    check(receipt.due <= day(), 'Phiếu nhập ' + receipt.id + ' chưa đến hạn thanh toán (hạn ' + receipt.due + ').');
+    // Rẽ nhánh từ bước 4: dùng đúng câu cảnh báo trong đặc tả.
+    const holder = data.payments.find(row => row.status === 'pending' && row.lines.some(item => item.receipt === receipt.id));
+    check(!holder, 'Hóa đơn đã tồn tại trong lệnh chi khác, không thể chọn trùng: phiếu nhập ' + receipt.id + ' đang ở lệnh chi ' + (holder?.id || '') + ' chờ duyệt.');
+    // Rẽ nhánh từ bước 5: được chi một phần, nhưng không vượt dư nợ còn lại của phiếu.
+    const value = Math.round(num(line.value, 'Số tiền chi của ' + receipt.id));
+    check(value >= 1 && value <= balance, 'Số tiền chi của ' + receipt.id + ' phải từ 1 ₫ đến dư nợ còn lại ' + balance + ' ₫.');
+    return { receipt: receipt.id, value, balance };
   });
-  check(new Set(lines.map(line => line.receipt)).size === lines.length, 'Phiếu nhập bị chọn trùng.');
+  const twice = lines.find((line, index) => lines.findIndex(other => other.receipt === line.receipt) !== index);
+  check(!twice, 'Phiếu nhập ' + (twice?.receipt || '') + ' bị chọn trùng trong cùng lệnh chi.');
   const total = sum(lines, row => row.value);
-  check(total <= supplier.debt, 'Số tiền chi vượt công nợ.');
-  const payment = post(data.payments, 'UNC', { supplier: supplier.id, recipient: supplier.name, bank: str(supplier.bank, 'Tài khoản thụ hưởng'),
-    lines, total, note: str(args.note, 'Nội dung chuyển khoản'), status: 'pending', by: user.id });
-  notify(data, 'manager', 'Lệnh chi ' + payment.id + ' của ' + supplier.name + ' chờ duyệt, tổng ' + total + ' ₫.', payment.id);
+  // R9: số tiền chi trên lệnh ủy nhiệm chi không vượt công nợ hiện tại của NCC.
+  check(total <= supplier.debt, 'Tổng chi ' + total + ' ₫ vượt công nợ hiện tại ' + supplier.debt + ' ₫ của ' + supplier.name + ' (R9).');
+  const payment = post(data.payments, 'UNC', { supplier: supplier.id, recipient: supplier.name, bank: supplier.bank, lines, total,
+    note: str(args.note, 'Nội dung chuyển khoản', true, 255), status: 'pending', by: user.id, debtBefore: supplier.debt, ...(previous ? { replaces: previous.id } : {}) });
+  if (previous) previous.replacedBy = payment.id;
+  notify(data, 'manager', 'Lệnh chi ' + payment.id + ' của ' + supplier.name + ' chờ duyệt, tổng ' + total + ' ₫' +
+    (previous ? ' (trình lại thay ' + previous.id + ')' : '') + '.', payment.id);
   return payment;
 });
 
+// Bước 8–9: Quản lý duyệt thì ghi giảm công nợ NCC và dư nợ từng phiếu nhập đúng một lần; từ chối thì công nợ giữ nguyên.
 register('finance.approve', 'finance.approve', (data, args, user) => {
   const row = find(data.payments, args.id, 'Ủy nhiệm chi');
-  ensureStatus(row, 'pending');
+  check(row.status === 'pending', 'Lệnh chi ' + row.id + ' đã được xử lý (trạng thái hiện tại: ' + ({ approved: 'Đã duyệt', rejected: 'Bị từ chối' }[row.status] ||
+    row.status) + '). Hãy tải lại danh sách.', 409);
   check(row.by !== user.id, 'Người lập không được tự duyệt lệnh chi.', 403);
   const decision = select(args.decision, ['approved', 'rejected'], 'Quyết định');
+  const reason = str(args.reason, decision === 'rejected' ? 'Lý do từ chối' : 'Ghi chú duyệt', decision === 'rejected');
   if (decision === 'approved') {
     const supplier = find(data.suppliers, row.supplier);
-    check(supplier.debt >= row.total, 'Công nợ đã thay đổi.', 409);
+    // Khóa lạc quan (sơ đồ 3.33 bước 57): số liệu công nợ đã đổi sau khi lập lệnh thì không ghi giảm sai.
+    check(supplier.debt >= row.total, 'Công nợ hiện tại của ' + supplier.name + ' (' + supplier.debt + ' ₫) đã nhỏ hơn số tiền chi. Hãy từ chối để Kế toán lập lại.', 409);
     for (const item of row.lines) {
       const receipt = find(data.receipts, item.receipt);
-      check(receipt.paid + item.value <= receipt.total, 'Dư nợ phiếu nhập đã thay đổi.', 409);
+      check(receipt.paid + item.value <= receipt.total, 'Dư nợ phiếu nhập ' + receipt.id + ' đã thay đổi. Hãy từ chối để Kế toán lập lại.', 409);
       receipt.paid += item.value;
     }
     supplier.debt -= row.total;
+    row.debtAfter = supplier.debt;
   }
-  const reviewed = Object.assign(row, { status: decision, reviewer: user.id, noteReview: str(args.reason, 'Lý do từ chối', decision === 'rejected') });
-  notify(data, 'accountant', decision === 'approved' ? 'Ủy nhiệm chi ' + row.id + ' đã duyệt, công nợ đã được ghi giảm.'
-    : 'Ủy nhiệm chi ' + row.id + ' bị từ chối: ' + reviewed.noteReview, row.id);
+  const reviewed = Object.assign(row, { status: decision, reviewer: user.id, reviewedAt: now(), noteReview: reason });
+  notify(data, 'accountant', decision === 'approved' ? 'Ủy nhiệm chi ' + row.id + ' đã duyệt, công nợ đã được ghi giảm. Tải chứng từ để chuyển khoản.'
+    : 'Ủy nhiệm chi ' + row.id + ' bị từ chối: ' + reason + '. Rà soát chứng từ rồi trình lại.', row.id);
   return reviewed;
+});
+
+// Bước 10 / sơ đồ 2.22 "Chuyển khoản thành công?": Kế toán chuyển khoản theo lệnh đã duyệt. Thành công → lưu mã giao dịch ngân hàng
+// (sổ quỹ). Không thành công (lỗi mạng, sai số tài khoản) → ghi lại lần lỗi, kiểm tra thông tin thụ hưởng rồi thực hiện lại.
+// Công nợ đã được ghi giảm khi Quản lý duyệt nên không đổi ở bước này.
+register('finance.transfer', 'finance.create', (data, args, user) => {
+  const row = find(data.payments, args.id, 'Ủy nhiệm chi');
+  check(row.status === 'approved', 'Chỉ lệnh chi đã được Quản lý phê duyệt mới được chuyển khoản.', 409);
+  check(!row.transferRef, 'Lệnh chi ' + row.id + ' đã ghi nhận chuyển khoản, mã giao dịch ' + row.transferRef + '.', 409);
+  const result = select(args.result || 'success', ['success', 'failed'], 'Kết quả chuyển khoản');
+  if (result === 'failed') {
+    row.transferAttempts = [...(row.transferAttempts || []), { at: now(), by: user.id,
+      reason: str(args.reason, 'Lý do giao dịch không thành công', true, 255) }];
+    return row;
+  }
+  return Object.assign(row, { transferRef: str(args.reference, 'Mã giao dịch ngân hàng', true, 60), transferredAt: now(), transferredBy: user.id });
+});
+
+// Sơ đồ 2.22 "NCC đã nhận tiền và xác nhận?": Có → đánh dấu "Đã thanh toán" và lưu chứng từ ngân hàng; Không → Kế toán liên hệ
+// ngân hàng lấy UNC / sao kê có mộc để đối soát với NCC, ghi lại nội dung đối soát, chờ NCC xác nhận.
+register('finance.confirm', 'finance.create', (data, args, user) => {
+  const row = find(data.payments, args.id, 'Ủy nhiệm chi');
+  check(row.status === 'approved' && row.transferRef, 'Chỉ lệnh chi đã chuyển khoản thành công mới ghi nhận xác nhận của nhà cung cấp.', 409);
+  check(!row.paidAt, 'Lệnh chi ' + row.id + ' đã được đánh dấu "Đã thanh toán".', 409);
+  const confirmed = select(args.confirmed, ['yes', 'no'], 'NCC đã nhận tiền và xác nhận');
+  if (confirmed === 'no') {
+    row.followUps = [...(row.followUps || []), { at: now(), by: user.id,
+      note: str(args.note, 'Nội dung đối soát với ngân hàng / NCC', true, 255) }];
+    return row;
+  }
+  return Object.assign(row, { paidAt: now(), confirmedBy: user.id, supplierReceipt: str(args.note, 'Biên nhận / email xác nhận của NCC', true, 255) });
 });
 
 // Đánh dấu đã đọc thông báo của chính vai trò đang đăng nhập; không đọc được thông báo của vai trò khác.

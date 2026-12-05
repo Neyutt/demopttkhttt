@@ -35,7 +35,7 @@ const vietnamDate = value => value.length === 10 ? value : new Date(Date.parse(v
 const dueDays = value => Math.round((Date.parse(value.slice(0, 10)) - Date.parse(localDay())) / 86400000);
 const methodName = { cash: 'Tiền mặt', qr: 'VietQR', card: 'Thẻ POS', wallet: 'Ví điện tử' };
 const statusNames = { active: 'Hoạt động', inactive: 'Ngừng hoạt động', paid: 'Đã thanh toán', pending: 'Chờ duyệt',
-  approved: 'Đã duyệt', rejected: 'Bị từ chối', cancelled: 'Đã hủy đơn tạm', done: 'Hoàn tất', sent: 'Đã gửi', partial: 'Nhập một phần', returned: 'Trả về',
+  approved: 'Đã duyệt', rejected: 'Bị từ chối', cancelled: 'Đã hủy', done: 'Hoàn tất', sent: 'Đã gửi', partial: 'Nhập một phần', returned: 'Trả về',
   held: 'Đang treo', draft: 'Bản nháp', open: 'Đang mở', closed: 'Đã đóng', recount: 'Yêu cầu đếm lại',
   processing: 'Đang xử lý', exhausted: 'Chạm ngân sách', waiting: 'Chưa đồng bộ', picked: 'Đã lấy hàng', submitted: 'Đã trình duyệt',
   expired: 'Hết hạn', near: 'Cận hạn', offline: 'Chờ đồng bộ', used: 'Đã sử dụng' };
@@ -95,7 +95,11 @@ function modal(title, content, { subtitle = '', footer = '', size = '', onSubmit
     submit.disabled = true;
     errorText.hidden = true;
     try { await onSubmit(Object.fromEntries(new FormData(form)), form); }
-    catch (error) { errorText.textContent = error.message; errorText.hidden = false; }
+    catch (error) {
+      errorText.textContent = error.message; errorText.hidden = false;
+      // Đặc tả 2.3.2.12 bước 8 / sơ đồ 3.33: đơn, lệnh chi đã bị người khác thay đổi → tải lại danh sách mua hàng phía sau hộp thoại.
+      if (error.status === 409 && ['po', 'proposals', 'finance'].includes(vm.page)) route({ preserve: true }).catch(() => {});
+    }
     finally { submit.disabled = false; }
   };
   dialog.showModal();

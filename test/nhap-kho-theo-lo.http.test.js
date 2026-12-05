@@ -80,16 +80,16 @@ test('Nhập không theo PO: lập phiếu nhập số hóa, ghi lô (mã lô, N
 
 test('Kiểm tra lô khi nhập: HSD, NSX, sức chứa vị trí, mã lô trùng khác thông tin, chứng từ trùng; lỗi thì không ghi gì', async t => {
   const { warehouse } = await fresh(t);
-  fails(await warehouse.act('receipts.create', receipt({}, [lot({ expiry: day(0) })])), 400, /quá hạn hoặc sai ngày sản xuất/);
-  fails(await warehouse.act('receipts.create', receipt({}, [lot({ manufactured: day(1) })])), 400, /quá hạn hoặc sai ngày sản xuất/);
-  fails(await warehouse.act('receipts.create', receipt({}, [lot({ quantity: 100, declared: 100 })])), 400, /vượt sức chứa vị trí KHO-B01-T1/);
-  fails(await warehouse.act('receipts.create', receipt({}, [lot({ location: 'KE-D02-T2' })])), 400, /Vị trí nhập không hợp lệ/);
-  fails(await warehouse.act('receipts.create', receipt({}, [lot({ batch: 'LOT-SP004-02' })])), 400, /Mã lô đã tồn tại với thông tin khác/);
+  fails(await warehouse.act('receipts.create', receipt({}, [lot({ expiry: day(0) })])), 400, /Dòng 1 · SP004: Lô LOT-XL-01 đã hết hạn.*Hàng không đạt/);
+  fails(await warehouse.act('receipts.create', receipt({}, [lot({ manufactured: day(1) })])), 400, /Ngày sản xuất .* sau ngày hôm nay/);
+  fails(await warehouse.act('receipts.create', receipt({}, [lot({ quantity: 100, declared: 100 })])), 400, /Vị trí KHO-B01-T1 còn trống \d+\/100, không đủ chứa 100/);
+  fails(await warehouse.act('receipts.create', receipt({}, [lot({ location: 'KE-D02-T2' })])), 400, /KE-D02-T2 là vị trí quầy kệ/);
+  fails(await warehouse.act('receipts.create', receipt({}, [lot({ batch: 'LOT-SP004-02' })])), 400, /Mã lô LOT-SP004-02 đã có .* khác thông tin đang nhập/);
   assert.equal(await lotOf(warehouse, 'LOT-XL-01'), undefined, 'Phiếu lỗi không tạo lô');
   assert.equal(ok(await warehouse.view('receipts')).receipts.filter(row => row.doc === 'GH-DL-T1').length, 0);
 
   ok(await warehouse.act('receipts.create', receipt()));
-  fails(await warehouse.act('receipts.create', receipt({}, [lot({ batch: 'LOT-XL-02' })])), 400, /Chứng từ giao hàng đã được ghi nhận/);
+  fails(await warehouse.act('receipts.create', receipt({}, [lot({ batch: 'LOT-XL-02' })])), 400, /Chứng từ GH-DL-T1 của DalatGAP đã được nhập ở phiếu PN-/);
   // Cùng mã lô, cùng sản phẩm, vị trí, NSX, HSD (giao bổ sung theo chứng từ khác) thì cộng dồn vào lô.
   ok(await warehouse.act('receipts.create', receipt({ doc: 'GH-DL-T2' })));
   assert.equal((await lotOf(warehouse, 'LOT-XL-01')).storage, 10);
@@ -117,9 +117,9 @@ test('Nhập theo PO nhiều lần: đối chiếu lượng còn lại, PO chuy�
   assert.equal(order.lines[0].received, 20);
 
   fails(await warehouse.act('receipts.create', { supplier: 'NCC_UNILV', po: 'PO-002', doc: 'GH-UL-T2', due: day(30),
-    lines: [line({ declared: 50, quantity: 50 })] }), 400, /vượt lượng còn lại của PO/);
+    lines: [line({ declared: 50, quantity: 50 })] }), 400, /Thực nhận 50 vượt lượng còn lại 40 của đơn PO-002/);
   fails(await warehouse.act('receipts.create', { supplier: 'NCC_DALAT', po: 'PO-002', doc: 'GH-UL-T2', due: day(30),
-    lines: [line({ declared: 40, quantity: 40 })] }), 400, /nhà cung cấp khác/);
+    lines: [line({ declared: 40, quantity: 40 })] }), 400, /PO-002 thuộc nhà cung cấp khác/);
   ok(await warehouse.act('receipts.create', { supplier: 'NCC_UNILV', po: 'PO-002', doc: 'GH-UL-T2', due: day(30),
     lines: [line({ declared: 40, quantity: 40 })] }));
   order = ok(await warehouse.view('receipts')).orders.find(row => row.id === 'PO-002');
@@ -136,7 +136,7 @@ test('Nhập theo PO vừa duyệt: PO chưa gửi NCC thì chưa nhập đượ
   assert.equal(approved.poNo, 'PO-003');
   const payload = { supplier: 'NCC_VNM', po: 'PO-001', doc: 'GH-VNM-T1', due: day(20), lines: [lot({ product: 'SP002', location: 'KHO-A01-T1',
     batch: 'LOT-PROBI-01', expiry: day(30), declared: 80, quantity: 80, cost: 3900 })] };
-  fails(await warehouse.act('receipts.create', payload), 409, /Trạng thái hiện tại không cho phép/);
+  fails(await warehouse.act('receipts.create', payload), 409, /trạng thái "Đã duyệt": chỉ nhập được đơn đã gửi NCC/);
   ok(await buyer.act('po.send', { id: 'PO-001', reference: 'Email' }));
   const offered = ok(await warehouse.view('receipts')).orders.find(row => row.id === 'PO-001');
   assert.equal(offered.poNo, 'PO-003', 'Danh sách PO chờ nhập có số PO chính thức');
@@ -187,4 +187,59 @@ test('Phân quyền nhập kho: chỉ Nhân viên kho lập phiếu nhập và b
   }
   fails(await warehouse.view('finance'), 403);
   fails(await warehouse.act('finance.create', {}), 403);
+});
+
+// ---- Rà soát QT-06 đối chiếu Word (use case Nhập kho hàng hóa theo lô, sơ đồ 2.12 / 3.12, R2, R3, Bảng 3.18) ----
+
+test('Hàng không đạt một phần: lập biên bản rồi nhập phần hàng đạt với cùng số chứng từ (sơ đồ 2.12); chứng từ đã nhập thì không nhập lại', async t => {
+  const { warehouse, manager } = await fresh(t);
+  const debt = await debtOf(manager, 'NCC_DALAT');
+  ok(await warehouse.act('receipts.incident', { supplier: 'NCC_DALAT', product: 'SP004', doc: 'GH-DL-T1', batch: 'lot-xl-hong', quantity: 2,
+    contact: 'Anh Hùng 0901', reason: 'Dập nát 2 kg, trả tài xế' }), 'Biên bản phần không đạt');
+  const created = ok(await warehouse.act('receipts.create', receipt({}, [lot({ declared: 7, quantity: 5, reason: 'Trả lại 2 kg dập (biên bản)' })])),
+    'Phần đạt cùng chứng từ vẫn nhập được');
+  assert.equal(created.doc, 'GH-DL-T1');
+  assert.equal(await debtOf(manager, 'NCC_DALAT'), debt + 5 * 26000, 'Công nợ chỉ tính phần đạt');
+  fails(await warehouse.act('receipts.create', receipt({}, [lot({ batch: 'LOT-XL-02' })])), 400, new RegExp('đã được nhập ở phiếu ' + created.id));
+});
+
+test('Sản phẩm phải thuộc nhóm hàng NCC cung cấp (Bảng 3.18): nhập kho và biên bản đều chặn, công nợ không ghi nhầm NCC', async t => {
+  const { warehouse, manager } = await fresh(t);
+  const debt = await debtOf(manager, 'NCC_DALAT');
+  fails(await warehouse.act('receipts.create', receipt({}, [lot({ product: 'SP001', location: 'KHO-A01-T1', cost: 25500 })])), 400,
+    /Dòng 1 · SP001: .* không thuộc nhóm hàng DalatGAP cung cấp/);
+  fails(await warehouse.act('receipts.incident', { supplier: 'NCC_DALAT', product: 'SP001', doc: 'GH-X', batch: 'L', quantity: 1, contact: 'A', reason: 'x' }),
+    400, /không thuộc nhóm hàng DalatGAP/);
+  assert.equal(await debtOf(manager, 'NCC_DALAT'), debt);
+});
+
+test('Ngày tháng: hạn thanh toán không trước ngày nhập; EXP phải sau NSX (R2); lô hết hạn hướng sang biên bản hàng không đạt', async t => {
+  const { warehouse } = await fresh(t);
+  fails(await warehouse.act('receipts.create', receipt({ due: day(-1) })), 400, /Hạn thanh toán không được trước ngày nhập/);
+  fails(await warehouse.act('receipts.create', receipt({}, [lot({ manufactured: day(-5), expiry: day(-5) })])), 400, /EXP > NSX/);
+  fails(await warehouse.act('receipts.create', receipt({}, [lot({ manufactured: day(-30), expiry: day(-2) })])), 400, /đã hết hạn .*"Hàng không đạt"/);
+});
+
+test('Lỗi ghi rõ dòng nào và vì sao: vị trí quầy kệ, sức chứa còn trống, lô thứ hai vượt sức chứa do dòng đầu đã chiếm chỗ', async t => {
+  const { warehouse } = await fresh(t);
+  fails(await warehouse.act('receipts.create', receipt({}, [lot(), lot({ batch: 'LOT-XL-02', location: 'KE-D02-T2' })])), 400,
+    /^Dòng 2 · SP004: KE-D02-T2 là vị trí quầy kệ/);
+  const view = ok(await warehouse.view('receipts'));
+  const place = view.storage.find(row => row.id === 'KHO-B01-T1');
+  assert.ok(place.capacity > 0 && place.used >= 0, 'Màn hình nhận sức chứa và lượng đang dùng của vị trí kho');
+  const free = place.capacity - place.used;
+  fails(await warehouse.act('receipts.create', receipt({}, [lot({ quantity: free - 1, declared: free - 1 }), lot({ batch: 'LOT-XL-02', quantity: 2, declared: 2 })])),
+    400, new RegExp('^Dòng 2 · SP004: Vị trí KHO-B01-T1 còn trống 1/' + place.capacity));
+  assert.ok(view.suppliers.find(row => row.id === 'NCC_DALAT').categories.includes('DM_RAUCU'), 'Màn hình nhận nhóm hàng của NCC để lọc sản phẩm');
+});
+
+test('Nhập theo PO: sản phẩm không có trong đơn báo đúng lý do; đơn giá khác giá PO bắt buộc lý do; lô mới ghi ngày nhập', async t => {
+  const { warehouse } = await fresh(t);
+  const base = { supplier: 'NCC_UNILV', po: 'PO-002', doc: 'GH-UL-T9', due: day(30) };
+  const line = fields => lot({ product: 'SP008', location: 'KHO-B02-T1', batch: 'LOT-PS-09', expiry: day(300), cost: 24000, declared: 10, quantity: 10, ...fields });
+  fails(await warehouse.act('receipts.create', { ...base, lines: [line({ product: 'SP007' })] }), 400, /SP007: .* không có trong đơn PO-002/);
+  fails(await warehouse.act('receipts.create', { ...base, lines: [line({ cost: 25000 })] }), 400, /Lý do đơn giá khác giá PO 24000/);
+  const created = ok(await warehouse.act('receipts.create', { ...base, lines: [line({ cost: 25000, reason: 'NCC tăng giá, mua hàng đã xác nhận' })] }));
+  assert.equal(created.total, 250000);
+  assert.equal((await lotOf(warehouse, 'LOT-PS-09')).received, day(), 'Lô ghi ngày nhập (LoHang.ngayNhap)');
 });

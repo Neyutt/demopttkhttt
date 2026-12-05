@@ -412,7 +412,7 @@ test('UNC: chỉ chọn phiếu nhập đã đến hạn, không trùng lệnh c
   assert.equal(payment.status, 'pending');
   assert.ok(data.notifications.some(item => item.role === 'manager' && item.ref === payment.id), 'Quản lý được thông báo lệnh chi chờ duyệt');
   assert.throws(() => actions['finance.create'].work(data, { supplier: 'NCC_COCA', lines: [{ receipt: 'PN-T2', value: 100000 }] }, accountant),
-    /đã có lệnh chi chờ duyệt/);
+    /không thể chọn trùng: phiếu nhập PN-T2 đang ở lệnh chi UNC-/);
 
   actions['finance.approve'].work(data, { id: payment.id, decision: 'approved' }, manager);
   const receipt = data.receipts.find(row => row.id === 'PN-T2');
@@ -495,7 +495,7 @@ test('Luồng đầu-cuối QT-10 → QT-06 → QT-11: đề xuất, duyệt PO,
   assert.equal(vinamilk.debt, debt0 + 306000);
   assert.throws(() => actions['receipts.create'].work(data, { supplier: 'NCC_VNM', po: order.id, doc: 'GH-FLOW-2', due: store.day(0), lines: [{
     product: 'SP001', location: place.id, batch: 'LOT-FLOW-2', expiry: store.day(120), manufactured: store.day(-3), quantity: 1, declared: 1, cost: 25500 }] }, warehouse),
-  /Trạng thái hiện tại không cho phép/, 'PO đã nhập đủ thì không nhập thêm');
+  /trạng thái "Hoàn tất"/, 'PO đã nhập đủ thì không nhập thêm');
 
   // QT-11: kế toán lập UNC cho phiếu đã đến hạn; quản lý duyệt; công nợ giảm đúng số tiền chi.
   const payment = actions['finance.create'].work(data, { supplier: 'NCC_VNM', lines: [{ receipt: receipt.id, value: 306000 }], note: 'Thanh toán GH-FLOW-1' }, accountant);
