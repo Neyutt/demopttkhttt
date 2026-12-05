@@ -254,9 +254,10 @@ screens.members = {
           pill(row.status), rowButton('Lịch sử', 'history', i) + canBtn('members.write', 'Sửa', 'edit', i)]) +
       block('Cấu hình hạng thẻ', 'Tự động xếp hạng theo chi tiêu tích lũy', table(['Hạng', 'Từ mức chi tiêu', 'Tỷ lệ tích', 'Giá trị / điểm', ''],
         data.tiers.map((row, i) => [nameCell(row.name), moneyCell(row.threshold), vn(row.rate) + '%', moneyCell(row.value), canBtn('members.write', 'Sửa', 'tier', i)]))) +
-      block('E-Voucher', 'Mỗi mã sử dụng một lần', table(['Mã', 'Hội viên', 'Giá trị', 'Đơn tối thiểu', 'Hạn dùng', 'Trạng thái'],
-        data.vouchers.map(row => [code(row.id), esc(lookup(data.rows, row.member)), moneyCell(row.value), currency(row.min), dateCell(row.expiry),
-          pill(row.status === 'active' && dueDays(row.expiry) < 0 ? 'expired' : row.status)])));
+      block('E-Voucher', 'Mỗi mã sử dụng một lần', table(['Mã', 'Hội viên', 'Giá trị', 'Đơn tối thiểu', 'Hạn dùng', 'Trạng thái', ''],
+        data.vouchers.map((row, i) => [code(row.id), esc(lookup(data.rows, row.member)), moneyCell(row.value), currency(row.min), dateCell(row.expiry),
+          pill(row.status === 'active' && dueDays(row.expiry) < 0 ? 'expired' : row.status),
+          row.status === 'active' ? rowLinks(canBtn('members.write', 'Sửa', 'voucher-edit', i), canBtn('members.write', 'Hủy', 'voucher-cancel', i)) : ''])));
   },
   handlers: {
     create: () => memberForm(), edit: i => memberForm(vm.data.rows[i]),
@@ -277,6 +278,16 @@ screens.members = {
         optionsOf(vm.data.rows.filter(row => row.status === 'active'), 'Chọn hội viên', row => row.name + ' · ' + vn(row.points) + ' điểm')),
       number('Điểm cần đổi', 'points', 1, 1), number('Đơn tối thiểu', 'min'), dateField('Hạn dùng', 'expiry', localDay(30))),
       'members.voucher', values => values, { label: 'Phát hành voucher' });
+    },
+    'voucher-edit'(i) {
+      const row = vm.data.vouchers[i];
+      ask('Sửa E-Voucher ' + row.id, fields(number('Đơn tối thiểu', 'min', row.min), dateField('Hạn dùng', 'expiry', row.expiry)),
+        'members.voucherEdit', values => ({ id: row.id, ...values }));
+    },
+    'voucher-cancel'(i) {
+      const row = vm.data.vouchers[i];
+      confirmAction('Hủy E-Voucher ' + row.id, 'Voucher sẽ không thể sử dụng sau khi hủy.',
+        'members.voucherCancel', { id: row.id }, { label: 'Xác nhận hủy' });
     }
   }
 };

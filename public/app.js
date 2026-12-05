@@ -36,7 +36,7 @@ const dueDays = value => Math.round((Date.parse(value.slice(0, 10)) - Date.parse
 const methodName = { cash: 'Tiền mặt', qr: 'VietQR', card: 'Thẻ POS', wallet: 'Ví điện tử' };
 const statusNames = { active: 'Hoạt động', inactive: 'Ngừng hoạt động', paid: 'Đã thanh toán', pending: 'Chờ duyệt',
   approved: 'Đã duyệt', rejected: 'Bị từ chối', cancelled: 'Đã hủy đơn tạm', done: 'Hoàn tất', sent: 'Đã gửi', partial: 'Nhập một phần', returned: 'Trả về',
-  held: 'Đang treo', draft: 'Bản nháp', open: 'Đang mở', closed: 'Đã đóng', recount: 'Yêu cầu đếm lại',
+  held: 'Đang treo', draft: 'Bản nháp', open: 'Đang mở', closed: 'Đã đóng', recount: 'Yêu cầu đếm lại', cancelled: 'Đã hủy',
   processing: 'Đang xử lý', exhausted: 'Chạm ngân sách', waiting: 'Chưa đồng bộ', picked: 'Đã lấy hàng', submitted: 'Đã trình duyệt',
   expired: 'Hết hạn', near: 'Cận hạn', offline: 'Chờ đồng bộ', used: 'Đã sử dụng' };
 const pill = (value, label = statusNames[value] || value) => renderTemplate('pill', { value, label });
