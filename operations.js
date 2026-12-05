@@ -38,6 +38,8 @@ const status = (input) => select(input || 'active', ['active', 'inactive'], 'Tr�
 const active = (item) => item.status === 'active' && (!item.start || item.start <= day()) && (!item.end || item.end >= day());
 const ensureStatus = (row, ...allowed) => check(allowed.includes(row.status), 'Trạng thái hiện tại không cho phép thao tác này.', 409);
 const secureUsers = (users) => users.map(({ hash, ...user }) => user);
+// Thông báo điện tử gửi theo vai trò (đặc tả: gửi cho Nhân viên mua hàng, Quản lý, Kế toán); người nhận đánh dấu đã đọc riêng.
+const notify = (data, role, text, ref = '') => data.notifications.unshift({ id: id('TB'), date: now(), role, text, ref, readBy: [] });
 const openShift = (data, user) => data.shifts.find(item => item.cashier === user.id && item.status === 'open');
 const relatedCategory = (data, product, target) => {
   for (let id = product.category, depth = 0; id && depth < 3; depth++) {
@@ -112,6 +114,8 @@ const views = {
     const today = turnover.at(-1);
     return {
       dates: day(), turnover, today, yesterday: turnover.at(-2), audit,
+      notifications: data.notifications.filter(item => item.role === user.role).slice(0, 8)
+        .map(item => ({ id: item.id, date: item.date, text: item.text, unread: !item.readBy.includes(user.id) })),
       invoices: [...invoices].sort((a, b) => b.date.localeCompare(a.date)).slice(0, 6).map(({ id, date, total, method, status, member }) => ({ id, date, total, method, status, member })),
       members: management ? data.members.map(({ id, name }) => ({ id, name })) : [],
       stats: { sales: management || user.role === 'cashier', products: management || stock ? data.products.filter(active).length : null,
@@ -154,10 +158,12 @@ const views = {
   },
   disposal: data => ({ rows: data.disposal, lots: data.lots, products: productInfo(data) }),
   supplierReturns: data => ({ rows: data.supplierReturns, lots: data.lots, products: productInfo(data), suppliers: shortSuppliers(data) }),
-  suppliers: data => ({ rows: data.suppliers }),
-  proposals: data => ({ rows: data.proposals, predictions: predictions(data), missing: missingData(data), products: productInfo(data),
+  suppliers: data => ({ rows: data.suppliers, categories: data.categories.map(({ id, name }) => ({ id, name })) }),
+  proposals: data => ({ rows: data.proposals, predictions: predictions(data), missing: missingData(data), manualItems: manualItems(data), products: productInfo(data),
     suppliers: shortSuppliers(data), categories: data.categories.filter(active).map(({ id, name }) => ({ id, name })), defaultVatPercent: DEFAULT_VAT_PERCENT }),
-  po: data => ({ rows: data.purchaseOrders, products: productInfo(data), suppliers: shortSuppliers(data),
+  // Đặc tả QT-10: danh sách chờ duyệt sắp xếp theo thời gian gửi duyệt (cũ trước).
+  po: data => ({ rows: [...data.purchaseOrders].sort((a, b) => String(a.submittedAt || a.date).localeCompare(String(b.submittedAt || b.date))),
+    products: productInfo(data), suppliers: shortSuppliers(data),
     limits: data.suppliers.map(({ id, debt, limit }) => ({ id, debt, limit })) }),
   markdown: data => ({ rows: data.markdowns, categories: data.categories, products: productInfo(data) }),
   promotions: data => ({ rows: data.promotions, categories: data.categories, tiers: data.tiers, products: productInfo(data) }),
@@ -226,11 +232,19 @@ function missingData(data) {
 
 function predictions(data) {
   const recent = reportInvoices(data).filter(invoice => vietnamDate(invoice.date) >= day(1 - RUN_RATE_DAYS));
+  const soldOf = new Map(data.products.filter(active).map(product => [product.id, sum(recent.flatMap(invoice => invoice.lines)
+    .filter(line => line.product === product.id && !line.gift), line => line.base)]));
+  // Đặc tả Smart ROP (dòng phụ, bước 2): chưa có dữ liệu bán thì dùng Run-rate trung bình của mặt hàng cùng nhóm đã có dữ liệu,
+  // không có thì dùng Run-rate mặc định. Hàng tặng (line.gift) không tính vào tốc độ tiêu thụ.
+  const fallbackRate = product => {
+    const peers = data.products.filter(row => row.id !== product.id && row.category === product.category && soldOf.get(row.id) > 0);
+    return peers.length ? sum(peers, row => soldOf.get(row.id) / RUN_RATE_DAYS) / peers.length : product.rate;
+  };
   return data.products.filter(active).flatMap(product => {
     const supplier = supplierOf(data, product);
     if (!supplier || !(supplier.lead > 0)) return [];
-    const observed = sum(recent.flatMap(invoice => invoice.lines).filter(line => line.product === product.id), line => line.base);
-    const rate = observed ? qty(observed / RUN_RATE_DAYS) : product.rate;
+    const observed = soldOf.get(product.id);
+    const rate = observed ? qty(observed / RUN_RATE_DAYS) : qty(fallbackRate(product));
     const stock = Math.max(0, qty(available(data, product.id) - pendingDisposal(data, product.id)));
     const incoming = sum(data.purchaseOrders.filter(row => ['approved', 'sent', 'partial'].includes(row.status))
       .flatMap(row => row.lines).filter(row => row.product === product.id), row => row.quantity - row.received);
@@ -240,7 +254,7 @@ function predictions(data) {
     const pack = supplier.pack || 1;
     const moq = supplier.moq || 1;
     const suggested = need > 0 ? Math.max(moq, Math.ceil(need / pack) * pack) : 0;
-    const open = data.purchaseOrders.find(row => ['pending', 'returned'].includes(row.status) && row.lines.some(line => line.product === product.id));
+    const open = data.purchaseOrders.find(row => row.status === 'pending' && row.lines.some(line => line.product === product.id));
     return [{ product: product.id, supplier: supplier.id, stock, incoming, rate, estimated: !observed, lead: supplier.lead,
       safety: product.safety, rop, target: qty(target), pack, moq, suggested, cost: product.cost, pendingOrder: open ? poRef(open) : '' }];
   });
@@ -281,11 +295,13 @@ register('catalog.category', 'catalog.write', (data, args) => {
 
 register('catalog.product', 'catalog.write', (data, args) => {
   const category = find(data.categories, args.category, 'Danh mục');
-  const supplier = find(data.suppliers, args.supplier, 'Nhà cung cấp');
+  const supplierRow = find(data.suppliers, args.supplier, 'Nhà cung cấp');
   const existing = args.id ? find(data.products, args.id, 'Sản phẩm') : null;
   const state = status(args.status);
   check(active(category) || existing?.category === args.category && state === 'inactive', 'Danh mục đã ngừng hoạt động.');
-  check(active(supplier) || existing?.supplier === args.supplier && state === 'inactive', 'Nhà cung cấp đã ngừng hoạt động.');
+  check(active(supplierRow) || existing?.supplier === args.supplier && state === 'inactive', 'Nhà cung cấp đã ngừng hoạt động.');
+  check((supplierRow.categories || []).includes(args.category),
+    'Nhà cung cấp ' + supplierRow.name + ' chưa được khai báo cung cấp nhóm hàng này. Hãy thêm nhóm hàng vào nhà cung cấp trước.');
   const plu = str(args.plu, 'PLU', false, 40);
   const units = list(args.units, 'Đơn vị').map(row => ({ name: str(row.name, 'Tên đơn vị', true, 60),
     factor: amount(row.factor, 'Hệ số', 1), barcode: str(row.barcode, 'Mã vạch', true, 40), price: money(row.price, 'Giá bán', 1) }));
@@ -340,13 +356,29 @@ register('planogram.save', 'planogram.write', (data, args) => {
   return row;
 });
 
-register('suppliers.save', 'suppliers.write', (data, args) => edit(data.suppliers, args, {
-  name: str(args.name, 'Tên nhà cung cấp'), phone: str(args.phone, 'Điện thoại', false, 25),
-  email: str(args.email, 'Email', false, 120), bank: str(args.bank, 'Thông tin ngân hàng', false),
-  lead: amount(args.lead, 'Lead time', 1), limit: money(args.limit, 'Hạn mức'), status: status(args.status),
-  pack: amount(orValue(args.pack, 1), 'Quy cách đóng gói', 0.001), moq: amount(orValue(args.moq, 1), 'Số lượng đặt tối thiểu', 0.001),
-  debt: data.suppliers.find(row => row.id === args.id)?.debt || 0
-}, 'NCC'));
+// Nhà cung cấp phải khai báo ít nhất một nhóm hàng; sản phẩm chỉ được gán vào nhóm hàng đã khai báo.
+const supplierCategories = (data, input) => {
+  check(Array.isArray(input) && input.length > 0, 'Nhà cung cấp phải có ít nhất một nhóm hàng cung cấp.');
+  const keys = [...new Set(input)];
+  keys.forEach(key => find(data.categories, key, 'Nhóm hàng'));
+  return keys;
+};
+
+register('suppliers.save', 'suppliers.write', (data, args) => {
+  const categories = supplierCategories(data, args.categories);
+  if (args.id) {
+    const blocked = data.products.filter(row => row.supplier === args.id && !categories.includes(row.category));
+    check(!blocked.length, 'Không thể bỏ nhóm hàng đang dùng: ' + blocked.map(row => row.id + ' ' + row.name).join('; ') +
+      '. Hãy chuyển các sản phẩm này sang nhà cung cấp khác trước.');
+  }
+  return edit(data.suppliers, args, {
+    name: str(args.name, 'Tên nhà cung cấp'), phone: str(args.phone, 'Điện thoại', false, 25),
+    email: str(args.email, 'Email', false, 120), bank: str(args.bank, 'Thông tin ngân hàng', false),
+    lead: amount(args.lead, 'Lead time', 1), limit: money(args.limit, 'Hạn mức'), status: status(args.status),
+    pack: amount(orValue(args.pack, 1), 'Quy cách đóng gói', 0.001), moq: amount(orValue(args.moq, 1), 'Số lượng đặt tối thiểu', 0.001),
+    debt: data.suppliers.find(row => row.id === args.id)?.debt || 0, categories
+  }, 'NCC');
+});
 
 register('receipts.create', 'receipts.create', (data, args, user) => {
   const supplier = find(data.suppliers, args.supplier, 'Nhà cung cấp');
@@ -523,38 +555,95 @@ for (const [module, prefix] of [['disposal', 'XH'], ['supplierReturns', 'TRN']])
   });
 }
 
-register('proposals.generate', 'proposals.write', (data, args, user) => {
-  const categoryOf = product => data.products.find(row => row.id === product)?.category;
-  const candidates = predictions(data).filter(row => row.stock + row.incoming <= row.rop)
-    .filter(row => !args.supplier || row.supplier === args.supplier)
-    .filter(row => !args.category || categoryOf(row.product) === args.category);
-  const groups = new Map();
-  for (const item of candidates) {
-    // Đã có trong phiếu nháp hoặc PO chờ duyệt: không tạo dòng trùng.
-    const inDraft = data.proposals.some(row => row.status === 'draft' && row.lines.some(line => line.product === item.product));
-    const inOrder = data.purchaseOrders.some(row => ['pending', 'returned'].includes(row.status) && row.lines.some(line => line.product === item.product));
-    if (inDraft || inOrder) continue;
-    if (!groups.has(item.supplier)) groups.set(item.supplier, []);
-    groups.get(item.supplier).push({ ...item, quantity: item.suggested });
-  }
-  check(groups.size || args.scheduled, 'Chưa có SKU mới đủ điều kiện tạo đề xuất.');
+// Mã phiếu nháp hoặc PO chờ duyệt đang giữ SKU này (rỗng nếu chưa có). Dùng để không tạo dòng trùng.
+const openRef = (data, product) => {
+  const draft = data.proposals.find(row => row.status === 'draft' && row.lines.some(line => line.product === product));
+  if (draft) return draft.id;
+  const order = data.purchaseOrders.find(row => row.status === 'pending' && row.lines.some(line => line.product === product));
+  return order ? poRef(order) : '';
+};
+
+// Ghi các dòng đã chọn vào phiếu nháp của từng nhà cung cấp: thêm vào phiếu nháp có sẵn, hoặc lập phiếu mới.
+function writeDrafts(data, groups, user) {
   const ids = [];
-  let added = 0;
+  const created = [];
   for (const [supplier, lines] of groups) {
-    added += lines.length;
     const draft = data.proposals.find(row => row.status === 'draft' && row.supplier === supplier);
+    let proposal = draft;
     if (draft) {
       draft.lines.push(...lines);
       draft.total = orderTotal(draft.lines, draft.vatPercent ?? DEFAULT_VAT_PERCENT, draft.shipping ?? 0).total;
-      ids.push(draft.id);
     } else {
-      const row = post(data.proposals, 'DX', { supplier, lines, status: 'draft', by: user.id,
+      proposal = post(data.proposals, 'DX', { supplier, lines, status: 'draft', by: user.id,
         total: orderTotal(lines, DEFAULT_VAT_PERCENT, 0).total });
-      ids.push(row.id);
     }
+    ids.push(proposal.id);
+    created.push(...lines.map(line => ({ product: line.product, supplier, quantity: line.quantity, proposal: proposal.id })));
   }
-  return { id: ids.join(', '), count: ids.length, lines: added, missing: missingData(data).map(row => row.product),
-    message: ids.length ? '' : 'Không phát sinh đề xuất mua hàng' };
+  return { ids, created };
+}
+
+// Tính đề xuất Smart ROP. Trả về cả SKU được tạo mới lẫn SKU không đủ điều kiện kèm lý do, để thấy rõ ràng buộc của luồng.
+register('proposals.generate', 'proposals.write', (data, args, user) => {
+  const categoryOf = product => data.products.find(row => row.id === product)?.category;
+  const groups = new Map();
+  const skipped = [];
+  const skip = (product, supplier, reason) => skipped.push({ product, supplier, reason });
+  for (const gap of missingData(data)) skip(gap.product, '', 'Thiếu dữ liệu: ' + gap.reason);
+  for (const item of predictions(data)) {
+    const outOfScope = (args.supplier && item.supplier !== args.supplier) || (args.category && categoryOf(item.product) !== args.category);
+    if (outOfScope) { skip(item.product, item.supplier, 'Ngoài bộ lọc đã chọn'); continue; }
+    if (item.stock + item.incoming > item.rop) {
+      skip(item.product, item.supplier, 'Chưa đến ngưỡng ROP: tồn khả dụng ' + (item.stock + item.incoming) + ' lớn hơn ROP ' + item.rop);
+      continue;
+    }
+    const open = openRef(data, item.product);
+    if (open) { skip(item.product, item.supplier, 'Đã có trong phiếu nháp hoặc PO chờ duyệt ' + open); continue; }
+    if (!item.suggested) { skip(item.product, item.supplier, 'Đã đủ tồn mục tiêu, không cần đặt thêm'); continue; }
+    if (!groups.has(item.supplier)) groups.set(item.supplier, []);
+    groups.get(item.supplier).push({ ...item, quantity: item.suggested, origin: 'Smart ROP' });
+  }
+  const { ids, created } = writeDrafts(data, groups, user);
+  if (ids.length) notify(data, 'buyer', 'Có ' + ids.length + ' phiếu đề xuất Smart ROP mới ở trạng thái Nháp: ' + ids.join(', ') + '.', ids.join(', '));
+  const message = ids.length ? '' : args.scheduled ? 'Không phát sinh đề xuất mua hàng' : 'Chưa có SKU mới đủ điều kiện tạo đề xuất.';
+  return { id: ids.join(', '), count: ids.length, lines: created.length, created, skipped,
+    missing: missingData(data).map(row => row.product), message };
+});
+
+// Sản phẩm người mua hàng được lập tay: đang hoạt động, có NCC đủ điều kiện và nằm trong nhóm hàng NCC khai báo.
+const manualItems = data => data.products.filter(active).flatMap(product => {
+  const supplier = supplierOf(data, product);
+  if (!supplier || !(supplier.lead > 0) || !(supplier.categories || []).includes(product.category)) return [];
+  return [{ id: product.id, name: product.name, supplier: supplier.id, pack: supplier.pack || 1, moq: supplier.moq || 1, pending: openRef(data, product.id) }];
+});
+
+// Lập đề xuất thủ công: nhập số lượng theo SKU, hệ thống tách theo NCC và áp dụng cùng quy tắc như Smart ROP.
+register('proposals.manual', 'proposals.write', (data, args, user) => {
+  const reason = str(args.reason, 'Lý do lập đề xuất thủ công');
+  const requested = list(args.lines, 'Danh sách sản phẩm').map(line => ({
+    product: str(line.product, 'Sản phẩm'), quantity: num(line.quantity, 'Số lượng', 0, 1e7)
+  }));
+  const chosen = requested.filter(line => line.quantity > 0);
+  check(chosen.length > 0, 'Nhập số lượng cho ít nhất một sản phẩm.');
+  const rows = new Map(predictions(data).map(row => [row.product, row]));
+  const groups = new Map();
+  for (const entry of chosen) {
+    const product = find(data.products, entry.product, 'Sản phẩm');
+    check(active(product), product.name + ' đang ngừng kinh doanh.');
+    const row = rows.get(product.id);
+    check(row, product.name + ' chưa có nhà cung cấp đang hoạt động hoặc thiếu lead time.');
+    const supplier = find(data.suppliers, row.supplier, 'Nhà cung cấp');
+    check((supplier.categories || []).includes(product.category),
+      product.name + ' không thuộc nhóm hàng mà ' + supplier.name + ' cung cấp.');
+    const quantity = qty(entry.quantity);
+    orderRule({ product: product.id, pack: row.pack, moq: row.moq }, quantity);
+    const open = openRef(data, product.id);
+    check(!open, product.name + ' đã có trong phiếu nháp hoặc PO chờ duyệt ' + open + '.');
+    if (!groups.has(row.supplier)) groups.set(row.supplier, []);
+    groups.get(row.supplier).push({ ...row, quantity, suggested: quantity, origin: 'Lập thủ công: ' + reason });
+  }
+  const { ids, created } = writeDrafts(data, groups, user);
+  return { id: ids.join(', '), count: ids.length, lines: created.length, created, skipped: [], missing: [], message: '' };
 });
 
 // Khóa lạc quan: đơn đã đổi bởi người khác thì từ chối thao tác (sơ đồ tuần tự 3.22, bước 12a).
@@ -584,9 +673,15 @@ register('proposals.submit', 'proposals.write', (data, args, user) => {
   const amounts = orderTotal(lines, vatPercent, shipping);
   check(supplier.debt + amounts.total <= supplier.limit, 'Tổng giá trị vượt hạn mức công nợ của nhà cung cấp. Phiếu được giữ ở trạng thái Nháp.');
   Object.assign(row, { lines, vatPercent, shipping, ...amounts, status: 'pending', removedLines: [...(row.removedLines || []), ...removed] });
-  return post(data.purchaseOrders, 'PO', { proposal: row.id, supplier: row.supplier, lines: lines.map(line => ({ ...line, received: 0 })),
-    due: day(Math.ceil(supplier.lead)), ...amounts, vatPercent, shipping, status: 'pending', by: user.id, version: 1,
-    paymentTerms: 'Chuyển khoản', deliveryPlace: 'Kho siêu thị' });
+  // Đơn bị trả lại vẫn là một bản ghi ở trạng thái Nháp: gửi duyệt lại thì cập nhật đúng đơn đó, không tạo đơn thứ hai.
+  const fields = { proposal: row.id, supplier: row.supplier, lines: lines.map(line => ({ ...line, received: 0 })),
+    due: day(Math.ceil(supplier.lead)), ...amounts, vatPercent, shipping, status: 'pending', by: user.id,
+    submittedAt: now(), paymentTerms: 'Chuyển khoản', deliveryPlace: 'Kho siêu thị' };
+  const returned = data.purchaseOrders.find(order => order.proposal === row.id && order.status === 'draft');
+  const order = returned ? Object.assign(returned, fields, { note: '', version: (returned.version || 1) + 1 })
+    : post(data.purchaseOrders, 'PO', { ...fields, version: 1 });
+  notify(data, 'manager', 'Đơn ' + poRef(order) + ' của ' + supplier.name + ' chờ duyệt, tổng ' + amounts.total + ' ₫.', poRef(order));
+  return order;
 });
 
 register('po.approve', 'po.approve', (data, args, user) => {
@@ -621,15 +716,21 @@ register('po.approve', 'po.approve', (data, args, user) => {
   row.version = (row.version || 1) + 1;
   if (approving) {
     if (proposal) proposal.status = 'approved';
-    return Object.assign(row, { status: 'approved', reviewer: user.id, approvedAt: now(), poNo: nextPoNo(data), note: reason });
+    const order = Object.assign(row, { status: 'approved', reviewer: user.id, approvedAt: now(), poNo: nextPoNo(data), note: reason });
+    notify(data, 'buyer', 'Đơn ' + order.poNo + ' đã duyệt. Xuất đơn và gửi cho ' + supplier.name + '.', order.poNo);
+    return order;
   }
   if (decision === 'rejected') {
     if (proposal) proposal.status = 'rejected';
-    return Object.assign(row, { status: 'rejected', reviewer: user.id, note: reason });
+    const order = Object.assign(row, { status: 'rejected', reviewer: user.id, note: reason });
+    notify(data, 'buyer', 'Đơn ' + poRef(order) + ' bị từ chối: ' + reason, poRef(order));
+    return order;
   }
-  // Trả lại: hủy đơn tạm; phiếu đề xuất về Nháp kèm yêu cầu chỉnh sửa để mua hàng gửi duyệt lại (sơ đồ 3.22, nhánh trả lại).
+  // Trả lại (đặc tả QT-10, bước 7): đơn về Nháp kèm yêu cầu chỉnh sửa; người mua hàng sửa rồi gửi duyệt lại trên cùng đơn.
   if (proposal) Object.assign(proposal, { status: 'draft', returnNote: reason, returnedBy: user.id, returnedAt: now() });
-  return Object.assign(row, { status: 'cancelled', reviewer: user.id, note: reason });
+  const order = Object.assign(row, { status: 'draft', reviewer: user.id, note: reason });
+  notify(data, 'buyer', 'Đơn ' + poRef(order) + ' được trả lại để chỉnh sửa: ' + reason, poRef(order));
+  return order;
 });
 
 register('po.send', 'po.send', (data, args, user) => {
@@ -792,14 +893,18 @@ register('finance.create', 'finance.create', (data, args, user) => {
   const lines = list(args.lines, 'Chứng từ thanh toán').map(line => {
     const receipt = find(data.receipts, line.receipt, 'Phiếu nhập kho');
     check(receipt.supplier === supplier.id && receipt.total > receipt.paid, 'Phiếu nhập không có dư nợ tại nhà cung cấp này.');
+    // Đặc tả QT-11 bước 4: chỉ chọn các hóa đơn nhập đã đến hạn thanh toán.
+    check(receipt.due <= day(), 'Phiếu nhập ' + receipt.id + ' chưa đến hạn thanh toán.');
     check(!data.payments.some(row => row.status === 'pending' && row.lines.some(item => item.receipt === receipt.id)), 'Phiếu nhập đã có lệnh chi chờ duyệt.');
     return { receipt: receipt.id, value: Math.round(num(line.value, 'Số tiền chi', 1, receipt.total - receipt.paid)) };
   });
   check(new Set(lines.map(line => line.receipt)).size === lines.length, 'Phiếu nhập bị chọn trùng.');
   const total = sum(lines, row => row.value);
   check(total <= supplier.debt, 'Số tiền chi vượt công nợ.');
-  return post(data.payments, 'UNC', { supplier: supplier.id, recipient: supplier.name, bank: str(supplier.bank, 'Tài khoản thụ hưởng'),
+  const payment = post(data.payments, 'UNC', { supplier: supplier.id, recipient: supplier.name, bank: str(supplier.bank, 'Tài khoản thụ hưởng'),
     lines, total, note: str(args.note, 'Nội dung chuyển khoản'), status: 'pending', by: user.id });
+  notify(data, 'manager', 'Lệnh chi ' + payment.id + ' của ' + supplier.name + ' chờ duyệt, tổng ' + total + ' ₫.', payment.id);
+  return payment;
 });
 
 register('finance.approve', 'finance.approve', (data, args, user) => {
@@ -817,7 +922,18 @@ register('finance.approve', 'finance.approve', (data, args, user) => {
     }
     supplier.debt -= row.total;
   }
-  return Object.assign(row, { status: decision, reviewer: user.id, noteReview: str(args.reason, 'Lý do từ chối', decision === 'rejected') });
+  const reviewed = Object.assign(row, { status: decision, reviewer: user.id, noteReview: str(args.reason, 'Lý do từ chối', decision === 'rejected') });
+  notify(data, 'accountant', decision === 'approved' ? 'Ủy nhiệm chi ' + row.id + ' đã duyệt, công nợ đã được ghi giảm.'
+    : 'Ủy nhiệm chi ' + row.id + ' bị từ chối: ' + reviewed.noteReview, row.id);
+  return reviewed;
+});
+
+// Đánh dấu đã đọc thông báo của chính vai trò đang đăng nhập; không đọc được thông báo của vai trò khác.
+register('notifications.read', 'dashboard', (data, args, user) => {
+  for (const item of data.notifications) {
+    if (item.role === user.role && (!args.id || item.id === args.id) && !item.readBy.includes(user.id)) item.readBy.push(user.id);
+  }
+  return { id: args.id || '', message: 'Đã đánh dấu đã đọc.' };
 });
 
 function quote(data, args, user) {
