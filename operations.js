@@ -193,6 +193,13 @@ const orderTotal = (lines, vatPercent, shipping) => {
   return { subtotal, vat, total: subtotal + vat + shipping };
 };
 const orValue = (value, fallback) => value === undefined || value === null || value === '' ? fallback : value;
+// Mã hiển thị của đơn: số PO khi đã duyệt; khi đang chờ duyệt dùng mã phiếu đề xuất gốc.
+const poRef = row => row.poNo || row.proposal || row.id;
+// Số PO chính thức: cấp tuần tự khi duyệt (PO-003, PO-004, …), chỉ tính các số dạng PO-nnn.
+function nextPoNo(data) {
+  const used = data.purchaseOrders.map(row => /^PO-(\d{3})$/.exec(row.poNo || row.id)).filter(Boolean).map(match => Number(match[1]));
+  return 'PO-' + String(Math.max(0, ...used) + 1).padStart(3, '0');
+}
 function orderRule(line, quantity) {
   const pack = line.pack || 1;
   const moq = line.moq || 1;
@@ -226,8 +233,9 @@ function predictions(data) {
     const pack = supplier.pack || 1;
     const moq = supplier.moq || 1;
     const suggested = need > 0 ? Math.max(moq, Math.ceil(need / pack) * pack) : 0;
+    const open = data.purchaseOrders.find(row => ['pending', 'returned'].includes(row.status) && row.lines.some(line => line.product === product.id));
     return [{ product: product.id, supplier: supplier.id, stock, incoming, rate, estimated: !observed, lead: supplier.lead,
-      safety: product.safety, rop, target: qty(target), pack, moq, suggested, cost: product.cost }];
+      safety: product.safety, rop, target: qty(target), pack, moq, suggested, cost: product.cost, pendingOrder: open ? poRef(open) : '' }];
   });
 }
 
@@ -537,17 +545,28 @@ register('po.approve', 'po.approve', (data, args, user) => {
   check(row.by !== user.id, 'Người lập không được tự duyệt đơn.', 403);
   const decision = select(args.decision, ['approved', 'returned', 'rejected'], 'Quyết định');
   const supplier = find(data.suppliers, row.supplier, 'Nhà cung cấp');
-  if (args.quantities && decision === 'approved') row.lines.forEach((line, index) => {
-    const next = amount(args.quantities[index], 'Số lượng duyệt');
-    orderRule(line, next);
-    line.approvalNote = str(args.reasons?.[index], 'Lý do điều chỉnh số lượng', next !== line.quantity);
-    line.quantity = next;
-  });
+  if (args.quantities && decision === 'approved') {
+    // Số lượng 0 nghĩa là xóa dòng hàng; mọi thay đổi số lượng hoặc xóa dòng đều bắt buộc có lý do.
+    const kept = [];
+    const removed = [];
+    row.lines.forEach((line, index) => {
+      const next = num(args.quantities[index], 'Số lượng duyệt', 0, 1e7);
+      const reason = str(args.reasons?.[index], next === 0 ? 'Lý do xóa dòng hàng' : 'Lý do điều chỉnh số lượng', next !== line.quantity);
+      if (next === 0) return removed.push({ product: line.product, quantity: line.quantity, reason, by: user.id, date: now() });
+      const quantity = qty(next);
+      orderRule(line, quantity);
+      kept.push({ ...line, quantity, approvalNote: reason });
+    });
+    check(kept.length > 0, 'Đơn phải còn ít nhất một dòng hàng. Hãy từ chối đơn nếu không cần nhập.');
+    row.lines = kept;
+    if (removed.length) row.removedLines = [...(row.removedLines || []), ...removed];
+  }
   Object.assign(row, orderTotal(row.lines, row.vatPercent ?? 0, row.shipping ?? 0));
   check(decision !== 'approved' || (active(supplier) && supplier.debt + row.total <= supplier.limit),
     'Tổng giá trị vượt hạn mức công nợ của nhà cung cấp hoặc nhà cung cấp đang ngừng hoạt động.');
-  return Object.assign(row, { status: decision, reviewer: user.id, approvedAt: decision === 'approved' ? now() : row.approvedAt,
-    note: str(args.reason, 'Lý do trả về / từ chối', decision !== 'approved') });
+  const approving = decision === 'approved';
+  return Object.assign(row, { status: decision, reviewer: user.id, approvedAt: approving ? now() : row.approvedAt,
+    poNo: approving ? nextPoNo(data) : row.poNo, note: str(args.reason, 'Lý do trả về / từ chối', !approving) });
 });
 
 register('po.send', 'po.send', (data, args, user) => {
