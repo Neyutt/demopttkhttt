@@ -1,0 +1,881 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#112e27">
+  <meta name="description" content="GreenMart · Hệ thống quản lý siêu thị thông minh">
+  <title>GreenMart · Quản lý siêu thị thông minh</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
+  <script src="/screens.js" defer></script>
+  <script src="/workflows.js" defer></script>
+  <script src="/pos.js" defer></script>
+</head>
+<body>
+  <div id="app" class="boot"><div class="spinner" role="status" aria-label="Đang tải"></div></div>
+  <dialog id="dialog" aria-labelledby="dialog-title"></dialog>
+  <div id="toast" class="toast-area" aria-live="polite"></div>
+  <div id="print-zone"></div>
+
+  <!-- Biểu tượng dùng chung -->
+  <svg width="0" height="0" aria-hidden="true" style="position:absolute">
+    <symbol id="icon-basket" viewBox="0 0 24 24"><path d="M3 9h18l-2 10H5L3 9Z"/><path d="m8 9 4-6 4 6m-6 4v3m4-3v3"/></symbol>
+    <symbol id="icon-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></symbol>
+    <symbol id="icon-cart" viewBox="0 0 24 24"><path d="M2 3h3l3 12h11l3-8H6"/><circle cx="9" cy="20" r="1"/><circle cx="18" cy="20" r="1"/></symbol>
+    <symbol id="icon-boxes" viewBox="0 0 24 24"><path d="m12 2 9 5v10l-9 5-9-5V7l9-5ZM3 7l9 5 9-5m-9 5v10M7.5 4.5l9 5v4"/></symbol>
+    <symbol id="icon-bag" viewBox="0 0 24 24"><rect x="4" y="6" width="16" height="15" rx="2"/><path d="M8 9V6a4 4 0 0 1 8 0v3"/></symbol>
+    <symbol id="icon-chart" viewBox="0 0 24 24"><path d="M4 3v17h17M9 15v-4m5 4V7m5 8v-6"/></symbol>
+    <symbol id="icon-users" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2m20 0v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/><circle cx="9" cy="7" r="4"/></symbol>
+    <symbol id="icon-tag" viewBox="0 0 24 24"><path d="M20 13 13 20l-9-9V4h7l9 9Z"/><circle cx="8" cy="8" r="1"/></symbol>
+    <symbol id="icon-shield" viewBox="0 0 24 24"><path d="M12 22s8-4 8-11V5l-8-3-8 3v6c0 7 8 11 8 11Z"/><path d="m9 12 2 2 4-4"/></symbol>
+    <symbol id="icon-file" viewBox="0 0 24 24"><path d="M5 3h10l4 4v14H5V3Z"/><path d="M14 3v5h5M8 12h8m-8 4h6"/></symbol>
+    <symbol id="icon-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+    <symbol id="icon-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></symbol>
+    <symbol id="icon-menu" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></symbol>
+    <symbol id="icon-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="icon-logout" viewBox="0 0 24 24"><path d="M10 3H4v18h6m5-13 4 4-4 4m-7-4h11"/></symbol>
+    <symbol id="icon-chevron" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
+    <symbol id="icon-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="icon-calendar" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/></symbol>
+    <symbol id="icon-bell" viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9m-8 12a2 2 0 0 0 4 0"/></symbol>
+    <symbol id="icon-trend" viewBox="0 0 24 24"><path d="m3 17 6-6 4 4 7-8m-5 0h5v5"/></symbol>
+    <symbol id="icon-money" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="12" cy="12" r="2"/><path d="M7 12h.01M17 12h.01"/></symbol>
+    <symbol id="icon-alert" viewBox="0 0 24 24"><path d="M11 4a1.2 1.2 0 0 1 2 0l8 14a1.2 1.2 0 0 1-1 2H4a1.2 1.2 0 0 1-1-2l8-14Z"/><path d="M12 9v4m0 3h.01"/></symbol>
+    <symbol id="icon-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="icon-refresh" viewBox="0 0 24 24"><path d="M20 4v5h-5M4 20v-5h5m10-6a8 8 0 0 0-13-3L4 9m16 6-2 3a8 8 0 0 1-13-3"/></symbol>
+    <symbol id="icon-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+    <symbol id="icon-lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 4v3"/></symbol>
+    <symbol id="icon-eye" viewBox="0 0 24 24"><path d="M2 12s4-6 10-6 10 6 10 6-4 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="2.5"/></symbol>
+    <symbol id="icon-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21v-2a5 5 0 0 1 5-5h6a5 5 0 0 1 5 5v2"/></symbol>
+    <symbol id="icon-box" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="15" rx="2"/><path d="M3 10h18m-12 4h6"/></symbol>
+    <symbol id="icon-truck" viewBox="0 0 24 24"><path d="M3 5h12v12H3zm12 4h4l3 3v5h-7"/><circle cx="7" cy="18" r="2"/><circle cx="18" cy="18" r="2"/></symbol>
+    <symbol id="icon-scan" viewBox="0 0 24 24"><path d="M8 4H4v4m12-4h4v4m0 8v4h-4M4 16v4h4M8 8v8m4-8v8m4-8v8"/></symbol>
+    <symbol id="icon-download" viewBox="0 0 24 24"><path d="M12 3v12m-4-4 4 4 4-4M4 16v4h16v-4"/></symbol>
+    <symbol id="icon-trash" viewBox="0 0 24 24"><path d="M4 6h16M9 6V3h6v3m3 0-1 15H7L6 6m4 4v7m4-7v7"/></symbol>
+    <symbol id="icon-card" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 10h18m-14 5h4"/></symbol>
+    <symbol id="icon-qr" viewBox="0 0 24 24"><path d="M3 3h7v7H3zm11 0h7v7h-7zM3 14h7v7H3zm11 0h3v3m4-3v7h-7m0-4v4"/></symbol>
+    <symbol id="icon-spark" viewBox="0 0 24 24"><path d="M12 2 14.5 9.5 22 12l-7.5 2.5L12 22l-2.5-7.5L2 12l7.5-2.5L12 2Z"/></symbol>
+    <symbol id="icon-print" viewBox="0 0 24 24"><path d="M6 8V3h12v5M6 17H3V8h18v9h-3m-12-3h12v7H6zM17 11h.01"/></symbol>
+    <symbol id="icon-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9 9a3 3 0 1 1 4 2.8c-1 .4-1 1-1 2.2m0 3h.01"/></symbol>
+    <symbol id="icon-receipt" viewBox="0 0 24 24"><path d="M5 3l3 2 4-2 4 2 3-2v18l-3-2-4 2-4-2-3 2V3Zm3 7h8m-8 4h8"/></symbol>
+  </svg>
+
+  <!-- Đăng nhập và khung ứng dụng -->
+  <template id="tpl-login-screen">
+    <div class="login-visual">
+      <div class="visual-brand"><div class="brand"><span class="brand-icon"><svg width="24" height="24" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-basket"></use></svg></span><span>Green<span>Mart</span><small>QUẢN LÝ SIÊU THỊ</small></span></div></div>
+      <div class="visual-content">
+        <div class="visual-label"><svg width="17" height="17" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-spark"></use></svg> KHÔNG GIAN VẬN HÀNH BÁN LẺ</div>
+        <h1>Siêu thị thông minh.<br><em>Vận hành liền mạch.</em></h1>
+        <p>Từ quầy thu ngân đến kho hàng, theo dõi mọi hoạt động của siêu thị trên một hệ thống.</p>
+        <div class="login-preview">
+          <div class="preview-top"><span class="preview-basket"><svg width="18" height="18" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-basket"></use></svg></span><b>Tổng quan siêu thị</b><span class="preview-live"><i></i> Hoạt động</span></div>
+          <div class="preview-metrics">
+            <div><span><svg width="16" height="16" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-money"></use></svg> Doanh thu bán hàng</span><strong>1.327.000 ₫</strong></div>
+            <div><span><svg width="16" height="16" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-boxes"></use></svg> Quản lý tồn kho</span><strong>11 <small>lô hàng</small></strong></div>
+          </div>
+          <div class="preview-chart" aria-hidden="true"><i style="--h:31%"></i><i style="--h:57%"></i><i style="--h:43%"></i><i style="--h:67%"></i><i style="--h:58%"></i><i style="--h:78%"></i><i style="--h:90%"></i></div>
+        </div>
+      </div>
+      <div class="visual-foot"><svg width="17" height="17" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-shield"></use></svg><span>Không gian làm việc nội bộ · Đồ án Nhóm 09</span></div>
+    </div>
+    <main class="login-main">
+      <div class="login-mobile"><div class="brand"><span class="brand-icon"><svg width="24" height="24" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-basket"></use></svg></span><span>Green<span>Mart</span><small>QUẢN LÝ SIÊU THỊ</small></span></div></div>
+      <div class="login-card">
+        <span class="login-icon"><svg width="25" height="25" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-lock"></use></svg></span>
+        <h2>Đăng nhập hệ thống</h2>
+        <p>Sử dụng tài khoản được cấp để vào không gian làm việc của bạn.</p>
+        <form id="login-form">
+          <label class="field">
+            <span>Tên đăng nhập</span>
+            <div class="input-icon"><svg width="18" height="18" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-user"></use></svg><input name="username" autocomplete="username" placeholder="Nhập tên đăng nhập" required></div>
+          </label>
+          <label class="field">
+            <span>Mật khẩu</span>
+            <div class="input-icon">
+              <svg width="18" height="18" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-lock"></use></svg><input name="password" type="password" autocomplete="current-password" placeholder="Nhập mật khẩu" required>
+              <button class="icon-button reveal" type="button" aria-label="Hiện mật khẩu"><svg width="18" height="18" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-eye"></use></svg></button>
+            </div>
+          </label>
+          <p class="form-error" id="login-error" role="alert" hidden></p>
+          <button class="button primary login-submit" type="submit">Đăng nhập</button>
+        </form>
+        <div class="demo-card">
+          <div class="demo-heading">
+            <span class="demo-icon"><svg width="18" height="18" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-spark"></use></svg></span>
+            <div><strong>Tài khoản demo</strong><small>Chọn một vai trò để điền tài khoản mẫu</small></div>
+            <button type="button" id="demo-toggle" class="icon-button" aria-expanded="false" aria-label="Danh sách vai trò"><svg width="18" height="18" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-down"></use></svg></button>
+          </div>
+          <div class="demo-list" id="demo-list"></div>
+        </div>
+      </div>
+      <footer>© GreenMart · Hệ thống quản lý siêu thị thông minh</footer>
+    </main>
+  </template>
+
+  <template id="tpl-workspace-screen">
+    <aside class="sidebar" id="sidebar">
+      <div class="brand"><span class="brand-icon"><svg width="24" height="24" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-basket"></use></svg></span><span>Green<span>Mart</span><small>QUẢN LÝ SIÊU THỊ</small></span></div>
+      <div class="branch"><span><svg width="17" height="17" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-bag"></use></svg></span><div><strong>GreenMart Central</strong><small>Chi nhánh trung tâm</small></div></div>
+      <nav aria-label="Chức năng">
+        <div class="nav-group">
+          <a href="#dashboard" data-nav="dashboard" data-icon="grid" data-description="Theo dõi các chỉ số và công việc trong ngày."><svg width="18" height="18" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-grid"></use></svg><span>Tổng quan</span></a>
+        </div>
+        <div class="nav-group">
+          <span class="nav-label">BÁN HÀNG</span>
+          <a href="#pos" data-nav="pos" data-icon="scan" data-description="Tính tiền, ưu đãi và thanh toán tại quầy."><svg width="18" height="18" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-scan"></use></svg><span>Bán hàng POS</span></a>
+          <a href="#invoices" data-nav="invoices" data-icon="receipt" data-description="Tra cứu giao dịch, phương thức thanh toán và in hóa đơn."><svg width="18" height="18" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-receipt"></use></svg><span>Hóa đơn bán hàng</span></a>
+          <a href="#returns" data-nav="returns" data-icon="refresh" data-description="Đối chiếu hóa đơn, duyệt đổi trả và hoàn tiền."><svg width="18" height="18" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-refresh"></use></svg><span>Đổi trả hàng</span></a>
+          <a href="#shifts" data-nav="shifts" data-icon="clock" data-description="Mở ca, kiểm đếm két và đối soát Z-Report."><svg width="18" height="18" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-clock"></use></svg><span>Ca bán hàng</span></a>
+        </div>
+        <div class="nav-group">
+          <span class="nav-label">HÀNG HÓA & KHO</span>
+          <a href="#catalog" data-nav="catalog" data-icon="boxes" data-description="Danh mục đa cấp, giá bán, mã vạch và quy đổi đơn vị."><svg width="18" height="18" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-boxes"></use></svg><span>Sản phẩm &amp; danh mục</span></a>
+          <a href="#stock" data-nav="stock" data-icon="box" data-description="Theo dõi tồn kho, tồn quầy và hạn sử dụng từng lô."><svg width="18" height="18" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-box"></use></svg><span>Tồn kho theo lô</span></a>
+          <a href="#receipts" data-nav="receipts" data-icon="truck" data-description="Đối chiếu chứng từ và ghi nhận lô hàng thực nhận."><svg width="18" height="18" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-truck"></use></svg><span>Nhập kho theo lô</span></a>
+          <a href="#planogram" data-nav="planogram" data-icon="grid" data-description="Vị trí kho và quầy kệ theo dãy, kệ và tầng."><svg width="18" height="18" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-grid"></use></svg><span>Sơ đồ Planogram</span></a>
+          <a href="#fefo" data-nav="fefo" data-icon="truck" data-description="Lập lộ trình lấy lô hạn gần trước và châm đúng kệ."><svg width="18" height="18" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-truck"></use></svg><span>Châm hàng FEFO</span></a>
+          <a href="#counts" data-nav="counts" data-icon="scan" data-description="Tổ chức kiểm đếm, đối chiếu và điều chỉnh tồn kho."><svg width="18" height="18" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-scan"></use></svg><span>Kiểm kê kho mù</span></a>
+          <a href="#disposal" data-nav="disposal" data-icon="trash" data-description="Lập biên bản, phê duyệt và ghi nhận xuất hủy."><svg width="18" height="18" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-trash"></use></svg><span>Xuất hủy hàng</span></a>
+          <a href="#supplierReturns" data-nav="supplierReturns" data-icon="refresh" data-description="Quản lý hàng trả và chứng từ bàn giao."><svg width="18" height="18" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-refresh"></use></svg><span>Xuất trả nhà cung cấp</span></a>
+          <a href="#scales" data-nav="scales" data-icon="tag" data-description="Kết xuất bảng giá PLU cho các cân điện tử."><svg width="18" height="18" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-tag"></use></svg><span>Bảng giá &amp; cân PLU</span></a>
+        </div>
+        <div class="nav-group">
+          <span class="nav-label">MUA HÀNG & TÀI CHÍNH</span>
+          <a href="#suppliers" data-nav="suppliers" data-icon="truck" data-description="Danh bạ đối tác, thời gian giao hàng và hạn mức công nợ."><svg width="18" height="18" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-truck"></use></svg><span>Nhà cung cấp</span></a>
+          <a href="#proposals" data-nav="proposals" data-icon="spark" data-description="Tính điểm đặt lại từ tốc độ bán, thời gian giao và tồn an toàn."><svg width="18" height="18" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-spark"></use></svg><span>Đề xuất Smart ROP</span></a>
+          <a href="#po" data-nav="po" data-icon="file" data-description="Trình duyệt, duyệt và theo dõi giao nhận đơn đặt hàng."><svg width="18" height="18" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-file"></use></svg><span>Đơn đặt hàng PO</span></a>
+          <a href="#finance" data-nav="finance" data-icon="money" data-description="Đối soát dư nợ, tuổi nợ và phê duyệt lệnh chi."><svg width="18" height="18" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-money"></use></svg><span>Công nợ &amp; ủy nhiệm chi</span></a>
+        </div>
+        <div class="nav-group">
+          <span class="nav-label">KHUYẾN MÃI & CRM</span>
+          <a href="#markdown" data-nav="markdown" data-icon="tag" data-description="Định giá hàng cận hạn theo bậc giảm, giá sàn và hiệu lực."><svg width="18" height="18" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-tag"></use></svg><span>Dynamic Markdown</span></a>
+          <a href="#promotions" data-nav="promotions" data-icon="spark" data-description="Quản lý ưu đãi, ngân sách và giới hạn quà tặng."><svg width="18" height="18" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-spark"></use></svg><span>Khuyến mãi</span></a>
+          <a href="#crossSell" data-nav="crossSell" data-icon="cart" data-description="Cấu hình cặp sản phẩm mua kèm tại POS."><svg width="18" height="18" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-cart"></use></svg><span>Gợi ý bán chéo</span></a>
+          <a href="#members" data-nav="members" data-icon="users" data-description="Hồ sơ khách hàng, hạng thẻ, điểm thưởng và E-Voucher."><svg width="18" height="18" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-users"></use></svg><span>Quản lý hội viên</span></a>
+          <a href="#complaints" data-nav="complaints" data-icon="file" data-description="Tiếp nhận phản ánh, xử lý và theo dõi phản hồi khách hàng."><svg width="18" height="18" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-file"></use></svg><span>Phiếu khiếu nại</span></a>
+        </div>
+        <div class="nav-group">
+          <span class="nav-label">QUẢN TRỊ</span>
+          <a href="#reports" data-nav="reports" data-icon="chart" data-description="Phân tích doanh thu, lợi nhuận, hàng hóa và hội viên."><svg width="18" height="18" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-chart"></use></svg><span>Báo cáo quản trị</span></a>
+          <a href="#users" data-nav="users" data-icon="users" data-description="Quản lý tài khoản và quyền chức năng theo vai trò."><svg width="18" height="18" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-users"></use></svg><span>Tài khoản &amp; phân quyền</span></a>
+          <a href="#audit" data-nav="audit" data-icon="shield" data-description="Tra cứu lịch sử thao tác, người thực hiện và dữ liệu thay đổi."><svg width="18" height="18" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-shield"></use></svg><span>Nhật ký kiểm toán</span></a>
+        </div>
+      </nav>
+      <div class="sidebar-foot">
+        <span class="sidebar-avatar"></span>
+        <div><strong id="sidebar-name"></strong><small id="sidebar-role"></small></div>
+        <button type="button" class="logout" aria-label="Đăng xuất" title="Đăng xuất"><svg width="19" height="19" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-logout"></use></svg></button>
+      </div>
+    </aside>
+    <button type="button" id="scrim" class="scrim" aria-label="Đóng menu"></button>
+    <div class="workspace">
+      <header class="topbar">
+        <button class="icon-button menu-button" type="button" id="toggle-menu" aria-label="Menu" aria-controls="sidebar" aria-expanded="false"><svg width="20" height="20" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-menu"></use></svg></button>
+        <div class="breadcrumbs"><span>Không gian làm việc</span><svg width="14" height="14" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-chevron"></use></svg><strong id="crumb">Tổng quan</strong></div>
+        <div class="top-controls">
+          <button class="top-search" id="global-search" type="button"><svg width="17" height="17" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-search"></use></svg><span>Tìm chức năng</span><kbd>Ctrl K</kbd></button>
+          <span class="top-date"><svg width="17" height="17" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-calendar"></use></svg> <span id="workspace-date"></span></span>
+          <button class="icon-button notification" type="button" id="notifications" title="Công việc cần chú ý" aria-label="Công việc cần chú ý"><svg width="20" height="20" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-bell"></use></svg></button>
+          <span class="top-avatar"></span>
+        </div>
+      </header>
+      <main class="content" id="content" tabindex="-1"></main>
+    </div>
+  </template>
+
+  <template id="tpl-demo-role">
+    <button type="button" class="demo-role" data-login="{{username}}"><!-- slot:icon -->{{label}}</button>
+  </template>
+
+  <!-- Mẫu dùng chung cho nút, bảng và biểu mẫu -->
+  <template id="tpl-icon"><svg width="{{size}}" height="{{size}}" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="{{href}}"></use></svg></template>
+  <template id="tpl-pill"><span class="pill pill-{{value}}">{{label}}</span></template>
+  <template id="tpl-page-link"><a class="button secondary" href="{{href}}"><!-- slot:icon -->{{label}}</a></template>
+  <template id="tpl-row-button">
+    <button type="button" class="button tiny" data-action="{{action}}" data-row="{{row}}">{{label}}</button>
+  </template>
+  <template id="tpl-submit-button"><button type="submit" class="button primary">{{label}}</button></template>
+  <template id="tpl-code"><span class="code">{{value}}</span></template>
+  <template id="tpl-toast-message"><div class="toast {{kind}}" role="status"><!-- slot:icon --><span>{{message}}</span></div></template>
+
+  <template id="tpl-dialog-layout">
+    <div class="dialog-head">
+      <div><h2 id="dialog-title">{{title}}</h2><p hidden="{{hideSubtitle}}">{{subtitle}}</p></div>
+      <button type="button" class="icon-button" data-close aria-label="Đóng"><svg width="20" height="20" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-close"></use></svg></button>
+    </div>
+    <!-- slot:body -->
+  </template>
+  <template id="tpl-dialog-form"><form id="modal-form"><!-- slot:body --></form></template>
+  <template id="tpl-dialog-view"><div><!-- slot:body --></div></template>
+  <template id="tpl-dialog-body">
+    <div class="dialog-content">
+      <!-- slot:content -->
+      <p class="form-error" id="modal-error" role="alert" hidden></p>
+    </div>
+    <div class="dialog-foot">
+      <button type="button" class="button secondary" data-close>{{closeLabel}}</button>
+      <!-- slot:footer -->
+    </div>
+  </template>
+
+  <template id="tpl-select-option"><option value="{{value}}" selected="{{selected}}">{{label}}</option></template>
+  <template id="tpl-checkbox-field">
+    <label class="check-field {{width}}"><input type="checkbox" name="{{name}}" checked="{{checked}}">{{label}}</label>
+  </template>
+  <template id="tpl-select-field"><select name="{{name}}" required="{{required}}" readonly="{{readonly}}"><!-- slot:options --></select></template>
+  <template id="tpl-textarea-field"><textarea name="{{name}}" required="{{required}}" readonly="{{readonly}}" rows="3" placeholder="{{placeholder}}">{{value}}</textarea></template>
+  <template id="tpl-input-field">
+    <input type="{{type}}" name="{{name}}" required="{{required}}" readonly="{{readonly}}" min="{{min}}" max="{{max}}" step="{{step}}" value="{{value}}" placeholder="{{placeholder}}" autocomplete="{{autocomplete}}">
+  </template>
+  <template id="tpl-field">
+    <label class="field {{width}}">
+      <span>{{label}} <span class="required" hidden="{{hideRequired}}">*</span></span>
+      <!-- slot:input -->
+    </label>
+  </template>
+  <template id="tpl-fields"><div class="fields"><!-- slot:input --></div></template>
+
+  <template id="tpl-empty-state">
+    <div class="empty"><span><!-- slot:icon --></span><strong>{{title}}</strong></div>
+  </template>
+  <template id="tpl-table">
+    <div class="table-scroll">
+      <table class="{{className}}">
+        <thead><tr><!-- slot:headers --></tr></thead>
+        <tbody><!-- slot:rows --></tbody>
+      </table>
+    </div>
+  </template>
+  <template id="tpl-table-heading"><th scope="col">{{label}}</th></template>
+  <template id="tpl-table-row"><tr data-search="{{search}}" data-status="{{status}}"><!-- slot:cells --></tr></template>
+  <template id="tpl-table-cell"><td><!-- slot:value --></td></template>
+  <template id="tpl-panel">
+    <section class="panel">
+      <div class="panel-head">
+        <div><h2>{{title}}</h2><p hidden="{{hideSubtitle}}">{{subtitle}}</p></div>
+        <div class="actions"><!-- slot:controls --></div>
+      </div>
+      <!-- slot:body -->
+    </section>
+  </template>
+  <template id="tpl-page-heading">
+    <div class="page-head">
+      <div><h1>{{title}}</h1><p>{{description}}</p></div>
+      <div class="actions"><!-- slot:actions --></div>
+    </div>
+  </template>
+  <template id="tpl-detail-list"><dl class="details"><!-- slot:pairs --></dl></template>
+  <template id="tpl-detail-pair"><div><dt>{{label}}</dt><dd>{{value}}</dd></div></template>
+  <template id="tpl-notice"><div class="notice {{style}}"><!-- slot:icon --><span>{{message}}</span></div></template>
+  <template id="tpl-list-filter">
+    <div class="filter-bar">
+      <label class="search-box"><svg width="18" height="18" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-search"></use></svg><input type="search" aria-label="Tìm kiếm" id="list-search" placeholder="{{placeholder}}"></label>
+      <!-- slot:options -->
+    </div>
+  </template>
+
+  <!-- Tìm chức năng, trạng thái tải và in chứng từ -->
+  <template id="tpl-command-search-box">
+    <label class="search-box wide">
+      <svg width="18" height="18" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-search"></use></svg><input id="command-search" autocomplete="off" placeholder="Nhập tên chức năng" aria-label="Tên chức năng">
+    </label>
+    <div id="command-results" class="command-list"></div>
+  </template>
+  <template id="tpl-command-link"><a href="{{href}}"><!-- slot:icon --><span>{{label}}</span><!-- slot:trailing --></a></template>
+  <template id="tpl-command-list"><div class="command-list"><!-- slot:links --></div></template>
+  <template id="tpl-command-empty"><p class="muted">Không tìm thấy chức năng phù hợp.</p></template>
+  <template id="tpl-screen-loading"><div class="loading"><div class="spinner" role="status" aria-label="Đang tải"></div></div></template>
+  <template id="tpl-screen-blocked">
+    <div class="blocked"><span><!-- slot:icon --></span><h1>{{title}}</h1><p>{{message}}</p><!-- slot:action --></div>
+  </template>
+  <template id="tpl-back-to-dashboard"><a class="button secondary" href="#dashboard"><svg width="16" height="16" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-grid"></use></svg>Về tổng quan</a></template>
+  <template id="tpl-retry-screen"><button type="button" class="button secondary" id="retry">Thử lại</button></template>
+  <template id="tpl-print-document"><article><h1>GreenMart</h1><h2>{{title}}</h2><!-- slot:content --></article></template>
+
+  <!-- Tổng quan, chỉ số và sơ đồ kệ -->
+  <template id="tpl-dashboard-screen">
+    <!-- slot:hero -->
+    <!-- slot:metrics -->
+    <div class="dash-columns"><!-- slot:main --><!-- slot:side --></div>
+    <!-- slot:last -->
+  </template>
+  <template id="tpl-dashboard-hero">
+    <section class="dashboard-hero">
+      <div class="hero-copy">
+        <p><svg width="15" height="15" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-calendar"></use></svg> TỔNG QUAN VẬN HÀNH</p>
+        <h1>Xin chào, {{name}}!</h1>
+        <p>{{role}} · GreenMart Central</p>
+      </div>
+      <div class="hero-decoration" aria-hidden="true"><i>✦</i><i>✧</i><i>✦</i><span class="hero-ring"><svg width="65" height="65" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-basket"></use></svg></span></div>
+      <div class="hero-cta"><!-- slot:action --></div>
+    </section>
+  </template>
+  <template id="tpl-metric-grid"><div class="metrics"><!-- slot:cards --></div></template>
+  <template id="tpl-metric-card">
+    <article class="metric">
+      <div class="metric-top"><span class="metric-icon {{tone}}"><!-- slot:icon --></span><!-- slot:delta --></div>
+      <div class="metric-label">{{label}}</div>
+      <div class="metric-value">{{value}}</div>
+      <p class="metric-meta">{{foot}}</p>
+    </article>
+  </template>
+  <template id="tpl-metric-delta"><span class="metric-delta {{tone}}"><svg width="12" height="12" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-trend"></use></svg>{{value}}</span></template>
+  <template id="tpl-task-list"><div class="task-list"><!-- slot:tasks --></div></template>
+  <template id="tpl-task-link"><a class="task-row" href="{{href}}"><!-- slot:body --></a></template>
+  <template id="tpl-task-item"><div class="task-row"><!-- slot:body --></div></template>
+  <template id="tpl-task-body">
+    <span class="task-icon"><!-- slot:icon --></span><div><strong>{{title}}</strong><small>{{caption}}</small></div><!-- slot:trailing -->
+  </template>
+  <template id="tpl-dashboard-range">
+    <select id="dashboard-range" class="select-small" aria-label="Khoảng thời gian">
+      <option value="7" selected="{{week}}">7 ngày qua</option>
+      <option value="3" selected="{{threeDays}}">3 ngày qua</option>
+    </select>
+  </template>
+  <template id="tpl-sales-chart">
+    <div class="chart-shell">
+      <div class="chart-note">
+        <div><span id="chart-caption">{{caption}}</span><strong id="chart-value">{{value}}</strong></div>
+        <span class="chart-legend">Doanh thu thuần</span>
+      </div>
+      <div class="chart-area">
+        <div class="chart-axis"><!-- slot:axis --><span>0</span></div>
+        <div class="chart-bars"><!-- slot:bars --></div>
+      </div>
+    </div>
+  </template>
+  <template id="tpl-chart-tick"><span>{{value}}</span></template>
+  <template id="tpl-chart-bar">
+    <button type="button" class="chart-bar" data-date="{{date}}" aria-pressed="{{pressed}}" aria-label="{{label}}" title="{{label}}">
+      <i data-height="{{height}}"></i><span>{{day}}</span>
+    </button>
+  </template>
+  <template id="tpl-plan-grid"><div class="plan-grid"><!-- slot:positions --></div></template>
+  <template id="tpl-plan-slot">
+    <article class="plan-slot">
+      <!-- slot:code --><p><strong>{{name}}</strong></p><p class="muted">{{stock}}</p>
+      <div class="progress"><i data-width="{{width}}"></i></div>
+      <!-- slot:limits --><!-- slot:edit -->
+    </article>
+  </template>
+  <template id="tpl-plan-limits"><p class="muted">Ngưỡng {{min}} · Mục tiêu {{max}}</p></template>
+
+  <template id="tpl-date-cell"><span class="nowrap">{{value}}</span></template>
+  <template id="tpl-money-cell"><strong class="nowrap">{{value}}</strong></template>
+  <template id="tpl-name-cell"><strong>{{name}}</strong><!-- slot:caption --></template>
+  <template id="tpl-cell-caption"><small>{{caption}}</small></template>
+  <template id="tpl-print-button"><button type="button" class="button primary" id="document-print"><svg width="17" height="17" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-print"></use></svg> In / Lưu PDF</button></template>
+  <template id="tpl-status-filter">
+    <select id="status-filter" aria-label="Lọc trạng thái"><option value="">Tất cả trạng thái</option><!-- slot:options --></select>
+  </template>
+  <template id="tpl-section-label"><h3 class="section-label">{{label}}</h3></template>
+  <template id="tpl-repeater">
+    <h3 class="section-label">{{title}}</h3>
+    <div class="repeater"></div>
+    <button type="button" class="button secondary" data-repeat-add><svg width="16" height="16" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-plus"></use></svg>{{add}}</button>
+  </template>
+  <template id="tpl-repeater-row">
+    <!-- slot:fields -->
+    <button type="button" class="icon-button" aria-label="Xóa dòng" data-repeat-remove><svg width="17" height="17" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-trash"></use></svg></button>
+  </template>
+
+  <!-- Bán hàng POS và thanh toán -->
+  <template id="tpl-pos-screen">
+    <!-- slot:heading -->
+    <!-- slot:shiftWarning -->
+    <!-- slot:offlineWarning -->
+    <!-- slot:queueWarning -->
+    <div class="pos-grid">
+      <section class="panel">
+        <div class="panel-head"><div><h2>Danh mục tại quầy</h2><p>Quét mã vạch, mã lô hoặc tìm theo tên</p></div></div>
+        <!-- slot:catalog -->
+      </section>
+      <div id="pos-cart">
+        <section class="panel">
+          <div class="panel-head"><div><h2>Giỏ hàng</h2><p>{{count}} dòng sản phẩm</p></div><div class="actions"><!-- slot:shiftStatus --></div></div>
+          <!-- slot:cart -->
+        </section>
+      </div>
+    </div>
+    <a class="button primary mobile-cart" href="#pos" id="go-cart" hidden="{{hideCartLink}}"><svg width="18" height="18" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-cart"></use></svg> Giỏ hàng · {{count}} dòng</a>
+  </template>
+
+  <template id="tpl-pos-actions">
+    <a class="button secondary" href="#shifts"><svg width="16" height="16" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-clock"></use></svg>{{shift}}</a>
+    <button class="button secondary" type="button" data-action="held" hidden="{{hideHeld}}"><svg width="17" height="17" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-receipt"></use></svg>Đơn treo ({{held}})</button>
+    <button class="button secondary" type="button" data-action="sync" hidden="{{hideSync}}"><svg width="17" height="17" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-refresh"></use></svg>Đồng bộ ({{queued}})</button>
+  </template>
+  <template id="tpl-pos-no-shift">
+    <div class="notice warning"><svg width="19" height="19" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-alert"></use></svg><span>Chưa có ca đang mở. Mở ca bán hàng để xử lý giao dịch tại POS.</span></div>
+  </template>
+  <template id="tpl-pos-offline">
+    <div class="notice warning"><svg width="19" height="19" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-alert"></use></svg><span>Đang dùng dữ liệu quầy đã lưu. Giao dịch tiền mặt được xếp hàng đồng bộ khi có mạng.</span></div>
+  </template>
+  <template id="tpl-pos-queued">
+    <div class="notice warning"><svg width="19" height="19" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-alert"></use></svg><span>{{count}} giao dịch ngoại tuyến đang chờ gửi về máy chủ.</span></div>
+  </template>
+  <template id="tpl-pos-catalog">
+    <div class="filter-bar">
+      <label class="search-box">
+        <svg width="18" height="18" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-scan"></use></svg><input id="pos-search" type="search" autocomplete="off" aria-label="Tìm hoặc quét mã" placeholder="Quét mã hoặc tìm sản phẩm…" value="{{search}}">
+      </label>
+      <select id="pos-category" aria-label="Lọc danh mục"><option value="">Tất cả danh mục</option><!-- slot:categories --></select>
+    </div>
+    <div id="pos-products"><!-- slot:products --></div>
+  </template>
+  <template id="tpl-pos-products"><div class="product-grid"><!-- slot:products --></div></template>
+  <template id="tpl-pos-product">
+    <button type="button" class="product-card" data-product="{{id}}" disabled="{{disabled}}">
+      <span class="product-icon">{{emoji}}</span><strong>{{name}}</strong>
+      <span class="product-price">{{price}}</span><small>{{id}} · Còn {{available}}</small>
+    </button>
+  </template>
+
+  <template id="tpl-cart-content">
+    <div class="panel-body">
+      <!-- slot:products -->
+      <!-- slot:crossSell -->
+      <div class="cart-config">
+        <!-- slot:member -->
+        <button type="button" class="button tiny" data-action="removeMember" hidden="{{hideMember}}">Bỏ hội viên</button>
+        <!-- slot:memberFields -->
+        <button type="button" class="button secondary" data-action="member" hidden="{{hideOnline}}"><svg width="17" height="17" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-user"></use></svg>Tra hội viên</button>
+      </div>
+      <div id="live-pricing" class="cart-summary" aria-live="polite"><div class="grand"><span>Tạm tính</span><span>{{total}}</span></div></div>
+      <div class="actions">
+        <button type="button" class="button primary" data-action="pay"><svg width="17" height="17" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-money"></use></svg>Tính tiền</button>
+        <button type="button" class="button secondary" data-action="hold" hidden="{{hideOnline}}"><svg width="17" height="17" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-clock"></use></svg>Treo đơn</button>
+        <button type="button" class="button secondary" data-action="cancel" hidden="{{hideOnline}}"><svg width="17" height="17" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-trash"></use></svg>Hủy giỏ</button>
+      </div>
+    </div>
+  </template>
+  <template id="tpl-cart-line">
+    <div class="cart-line">
+      <div><!-- slot:product --></div>
+      <label><input data-qty="{{index}}" type="number" min=".001" step=".001" value="{{quantity}}" aria-label="Số lượng {{name}}"></label>
+      <button class="icon-button" type="button" title="Xóa dòng" aria-label="Xóa sản phẩm" data-remove="{{index}}"><svg width="16" height="16" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-trash"></use></svg></button>
+    </div>
+  </template>
+  <template id="tpl-cart-empty">
+    <div class="empty"><span><svg width="25" height="25" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-cart"></use></svg></span><strong>Giỏ hàng đang trống</strong><p class="muted">Quét mã hoặc chọn sản phẩm.</p></div>
+  </template>
+  <template id="tpl-cart-suggestions">
+    <div class="cart-config"><h3 class="section-label">Gợi ý mua kèm</h3><div class="actions"><!-- slot:items --></div></div>
+  </template>
+  <template id="tpl-cart-suggestion">
+    <button class="button secondary" type="button" data-cross="{{id}}"><svg width="15" height="15" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-spark"></use></svg>{{name}} · {{price}}</button>
+  </template>
+  <template id="tpl-cart-member-fields">
+    <div class="fields">
+      <label class="field"><span>SĐT hoặc mã hội viên</span><input type="text" name="pos-member" placeholder="Ví dụ: 0912345678"></label>
+      <label class="field"><span>E-Voucher</span><input type="text" name="pos-voucher" value="{{voucher}}" placeholder="GREEN20"></label>
+      <!-- slot:pointsField -->
+    </div>
+  </template>
+  <template id="tpl-cart-points-field">
+    <label class="field"><span>Điểm cấn trừ <span class="required">*</span></span><input type="number" name="pos-points" min="0" step="1" value="{{points}}" required></label>
+  </template>
+  <template id="tpl-cart-total"><div class="grand"><span>Tạm tính</span><span>{{total}}</span></div></template>
+  <template id="tpl-price-line"><div class="{{tone}}"><span>{{label}}</span><span>{{amount}}</span></div></template>
+
+  <template id="tpl-checkout">
+    <!-- slot:lines -->
+    <div class="cart-summary">
+      <!-- slot:discounts -->
+      <div class="grand"><span>Khách cần thanh toán</span><span>{{total}}</span></div>
+    </div>
+    <div class="payment-choices"><!-- slot:choices --></div>
+    <div id="payment-detail"></div>
+  </template>
+  <template id="tpl-payment-choice">
+    <button class="button secondary" type="button" data-method="{{key}}" aria-pressed="{{pressed}}"><!-- slot:icon -->{{label}}</button>
+  </template>
+  <template id="tpl-held-order-actions">
+    <button class="button tiny" type="button" data-restore="{{index}}">Phục hồi</button><button class="button tiny" type="button" data-cancel-held="{{index}}">Hủy đơn</button>
+  </template>
+  <template id="tpl-offline-export"><button type="button" class="button secondary" id="export-offline">Tải danh sách CSV</button></template>
+  <template id="tpl-exchange-fields"><div id="exchange-fields" hidden><!-- slot:fields --></div></template>
+  <template id="tpl-denomination-fields">
+    <details><summary>Đếm theo mệnh giá</summary><div class="section-label">Số tờ / đồng theo mệnh giá</div><!-- slot:fields --></details>
+  </template>
+
+  <!-- Hành động và bảng chính của từng chức năng -->
+  <template id="tpl-actions-catalog">
+    <button type="button" class="button secondary" data-action="category" data-permission="catalog.write"><svg width="17" height="17" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-plus"></use></svg>Thêm danh mục</button>
+    <button type="button" class="button primary" data-action="product" data-permission="catalog.write"><svg width="17" height="17" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-plus"></use></svg>Thêm sản phẩm</button>
+  </template>
+  <template id="tpl-actions-stock">
+    <a class="button secondary" href="#receipts" data-permission="receipts.create"><svg width="16" height="16" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-truck"></use></svg>Nhập kho</a>
+  </template>
+  <template id="tpl-actions-planogram">
+    <button type="button" class="button primary" data-action="newPosition" data-permission="planogram.write"><svg width="17" height="17" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-plus"></use></svg>Thêm vị trí</button>
+  </template>
+  <template id="tpl-actions-scales">
+    <button type="button" class="button secondary" data-action="download"><svg width="17" height="17" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-download"></use></svg>Tải bảng giá CSV</button>
+    <button type="button" class="button primary" data-action="sync" data-permission="scales.sync"><svg width="17" height="17" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-refresh"></use></svg>Đồng bộ PLU</button>
+  </template>
+  <template id="tpl-actions-receipts">
+    <button type="button" class="button secondary" data-action="incident" data-permission="receipts.create"><svg width="17" height="17" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-alert"></use></svg>Hàng không đạt</button>
+    <button type="button" class="button primary" data-action="create" data-permission="receipts.create"><svg width="17" height="17" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-plus"></use></svg>Lập phiếu nhập</button>
+  </template>
+  <template id="tpl-actions-fefo">
+    <button type="button" class="button primary" data-action="generate" data-permission="fefo.pick"><svg width="17" height="17" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-truck"></use></svg>Lập lộ trình FEFO</button>
+  </template>
+  <template id="tpl-actions-counts">
+    <button type="button" class="button primary" data-action="create" data-permission="counts.review"><svg width="17" height="17" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-plus"></use></svg>Mở đợt kiểm kê</button>
+  </template>
+  <template id="tpl-actions-disposal">
+    <button type="button" class="button primary" data-action="create" data-permission="disposal.create"><svg width="17" height="17" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-plus"></use></svg>Lập biên bản xuất hủy</button>
+  </template>
+  <template id="tpl-actions-supplierReturns">
+    <button type="button" class="button primary" data-action="create" data-permission="supplierReturns.create"><svg width="17" height="17" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-plus"></use></svg>Lập phiếu xuất trả</button>
+  </template>
+  <template id="tpl-actions-suppliers">
+    <button type="button" class="button primary" data-action="create" data-permission="suppliers.write"><svg width="17" height="17" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-plus"></use></svg>Thêm nhà cung cấp</button>
+  </template>
+  <template id="tpl-actions-proposals">
+    <button type="button" class="button primary" data-action="generate" data-permission="proposals.write"><svg width="17" height="17" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-spark"></use></svg>Tính &amp; tạo đề xuất</button>
+  </template>
+  <template id="tpl-actions-po">
+    <a class="button secondary" href="#proposals" data-permission="proposals.write"><svg width="16" height="16" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-spark"></use></svg>Từ đề xuất Smart ROP</a>
+  </template>
+  <template id="tpl-actions-markdown">
+    <button type="button" class="button primary" data-action="create" data-permission="markdown.write"><svg width="17" height="17" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-plus"></use></svg>Thêm quy tắc</button>
+  </template>
+  <template id="tpl-actions-promotions">
+    <button type="button" class="button primary" data-action="create" data-permission="promotions.write"><svg width="17" height="17" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-plus"></use></svg>Tạo khuyến mãi</button>
+  </template>
+  <template id="tpl-actions-crossSell">
+    <button type="button" class="button primary" data-action="create" data-permission="crossSell.write"><svg width="17" height="17" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-plus"></use></svg>Thêm cặp bán chéo</button>
+  </template>
+  <template id="tpl-actions-members">
+    <button type="button" class="button secondary" data-action="voucher" data-permission="members.write"><svg width="17" height="17" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-tag"></use></svg>Đổi điểm lấy E-Voucher</button>
+    <button type="button" class="button primary" data-action="create" data-permission="members.write"><svg width="17" height="17" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-plus"></use></svg>Thêm hội viên</button>
+  </template>
+  <template id="tpl-actions-complaints">
+    <button type="button" class="button primary" data-action="create" data-permission="complaints.write"><svg width="17" height="17" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-plus"></use></svg>Tiếp nhận khiếu nại</button>
+    <button type="button" class="button secondary" data-action="quality"><svg width="17" height="17" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-download"></use></svg>Xuất tổng hợp chất lượng</button>
+  </template>
+  <template id="tpl-actions-finance">
+    <button type="button" class="button primary" data-action="create" data-permission="finance.create"><svg width="17" height="17" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-plus"></use></svg>Lập ủy nhiệm chi</button>
+  </template>
+  <template id="tpl-actions-users">
+    <button type="button" class="button primary" data-action="create" data-permission="users.write"><svg width="17" height="17" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-plus"></use></svg>Tạo tài khoản</button>
+  </template>
+  <template id="tpl-actions-audit">
+    <button type="button" class="button secondary" data-action="export"><svg width="17" height="17" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-download"></use></svg>Tải nhật ký CSV</button>
+  </template>
+  <template id="tpl-actions-reports">
+    <button type="button" class="button secondary" data-action="export"><svg width="17" height="17" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-download"></use></svg>Xuất báo cáo CSV</button>
+  </template>
+  <template id="tpl-actions-invoices">
+    <a class="button secondary" href="#pos" data-permission="pos"><svg width="16" height="16" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-scan"></use></svg>Mở POS</a>
+  </template>
+  <template id="tpl-actions-returns">
+    <button type="button" class="button primary" data-action="create" data-permission="returns.create"><svg width="17" height="17" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-plus"></use></svg>Lập phiếu đổi trả</button>
+  </template>
+  <template id="tpl-actions-shifts">
+    <button type="button" class="button primary" data-action="open" data-permission="shifts.operate"><svg width="17" height="17" class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-clock"></use></svg>Mở ca bán hàng</button>
+  </template>
+
+  <template id="tpl-list-catalog" data-title="Danh sách sản phẩm">
+    <table>
+      <thead><tr>
+        <th scope="col">Sản phẩm</th>
+        <th scope="col">Danh mục</th>
+        <th scope="col">ĐVT cơ sở</th>
+        <th scope="col">Giá bán</th>
+        <th scope="col">PLU</th>
+        <th scope="col">Trạng thái</th>
+        <th scope="col"></th>
+      </tr></thead>
+    </table>
+  </template>
+  <template id="tpl-list-stock" data-title="Chi tiết tồn kho">
+    <table>
+      <thead><tr>
+        <th scope="col">Mã lô</th>
+        <th scope="col">Sản phẩm</th>
+        <th scope="col">Vị trí kho / kệ</th>
+        <th scope="col">Hạn sử dụng</th>
+        <th scope="col">Tồn kho</th>
+        <th scope="col">Tồn quầy</th>
+        <th scope="col">Trạng thái</th>
+      </tr></thead>
+    </table>
+  </template>
+  <template id="tpl-list-receipts" data-title="Phiếu nhập kho">
+    <table>
+      <thead><tr>
+        <th scope="col">Mã phiếu</th>
+        <th scope="col">Ngày nhập</th>
+        <th scope="col">Nhà cung cấp</th>
+        <th scope="col">Chứng từ giao</th>
+        <th scope="col">Trị giá nhập</th>
+        <th scope="col">Trạng thái</th>
+        <th scope="col"></th>
+      </tr></thead>
+    </table>
+  </template>
+  <template id="tpl-list-fefo" data-title="Lệnh châm hàng">
+    <table>
+      <thead><tr>
+        <th scope="col">Mã lệnh</th>
+        <th scope="col">Ngày lập</th>
+        <th scope="col">Số điểm lấy</th>
+        <th scope="col">Trạng thái</th>
+        <th scope="col"></th>
+      </tr></thead>
+    </table>
+  </template>
+  <template id="tpl-list-counts" data-title="Đợt kiểm kê">
+    <table>
+      <thead><tr>
+        <th scope="col">Phiếu</th>
+        <th scope="col">Vị trí</th>
+        <th scope="col">Ngày lập</th>
+        <th scope="col">Số lô</th>
+        <th scope="col">Trạng thái</th>
+        <th scope="col"></th>
+      </tr></thead>
+    </table>
+  </template>
+  <template id="tpl-list-disposal" data-title="Danh sách biên bản xuất hủy">
+    <table>
+      <thead><tr>
+        <th scope="col">Mã phiếu</th>
+        <th scope="col">Lô / sản phẩm</th>
+        <th scope="col">Khu vực</th>
+        <th scope="col">Số lượng</th>
+        <th scope="col">Lý do</th>
+        <th scope="col">Trạng thái</th>
+        <th scope="col"></th>
+      </tr></thead>
+    </table>
+  </template>
+  <template id="tpl-list-supplierReturns" data-title="Danh sách phiếu xuất trả">
+    <table>
+      <thead><tr>
+        <th scope="col">Mã phiếu</th>
+        <th scope="col">Lô / sản phẩm</th>
+        <th scope="col">Khu vực</th>
+        <th scope="col">Số lượng</th>
+        <th scope="col">Lý do</th>
+        <th scope="col">Trạng thái</th>
+        <th scope="col"></th>
+      </tr></thead>
+    </table>
+  </template>
+  <template id="tpl-list-suppliers" data-title="Danh bạ nhà cung cấp">
+    <table>
+      <thead><tr>
+        <th scope="col">Đối tác</th>
+        <th scope="col">Liên hệ</th>
+        <th scope="col">Lead time</th>
+        <th scope="col">Công nợ / Hạn mức</th>
+        <th scope="col">Trạng thái</th>
+        <th scope="col"></th>
+      </tr></thead>
+    </table>
+  </template>
+  <template id="tpl-list-proposals" data-title="Phiếu đề xuất theo nhà cung cấp">
+    <table>
+      <thead><tr>
+        <th scope="col">Mã phiếu</th>
+        <th scope="col">Nhà cung cấp</th>
+        <th scope="col">Ngày tạo</th>
+        <th scope="col">Dự kiến</th>
+        <th scope="col">Trạng thái</th>
+        <th scope="col"></th>
+      </tr></thead>
+    </table>
+  </template>
+  <template id="tpl-list-po" data-title="Đơn đặt hàng nhà cung cấp">
+    <table>
+      <thead><tr>
+        <th scope="col">Số PO</th>
+        <th scope="col">Nhà cung cấp</th>
+        <th scope="col">Giao dự kiến</th>
+        <th scope="col">Tổng tiền</th>
+        <th scope="col">Trạng thái</th>
+        <th scope="col"></th>
+      </tr></thead>
+    </table>
+  </template>
+  <template id="tpl-list-markdown" data-title="Quy tắc định giá cận hạn">
+    <table>
+      <thead><tr>
+        <th scope="col">Quy tắc</th>
+        <th scope="col">Phạm vi</th>
+        <th scope="col">Giá sàn</th>
+        <th scope="col">Bậc giảm</th>
+        <th scope="col">Hiệu lực</th>
+        <th scope="col">Trạng thái</th>
+        <th scope="col"></th>
+      </tr></thead>
+    </table>
+  </template>
+  <template id="tpl-list-promotions" data-title="Chương trình khuyến mãi">
+    <table>
+      <thead><tr>
+        <th scope="col">Chương trình</th>
+        <th scope="col">Ưu đãi</th>
+        <th scope="col">Ngân sách đã dùng</th>
+        <th scope="col">Thời gian</th>
+        <th scope="col">Trạng thái</th>
+        <th scope="col"></th>
+      </tr></thead>
+    </table>
+  </template>
+  <template id="tpl-list-crossSell" data-title="Cặp sản phẩm mua kèm">
+    <table>
+      <thead><tr>
+        <th scope="col">Mã</th>
+        <th scope="col">Sản phẩm gốc</th>
+        <th scope="col">Sản phẩm gợi ý</th>
+        <th scope="col">Giá mua kèm</th>
+        <th scope="col">Ưu tiên</th>
+        <th scope="col">Trạng thái</th>
+        <th scope="col"></th>
+      </tr></thead>
+    </table>
+  </template>
+  <template id="tpl-list-members" data-title="Hồ sơ hội viên">
+    <table>
+      <thead><tr>
+        <th scope="col">Hội viên</th>
+        <th scope="col">Số điện thoại</th>
+        <th scope="col">Hạng thẻ</th>
+        <th scope="col">Điểm hiện tại</th>
+        <th scope="col">Chi tiêu</th>
+        <th scope="col">Trạng thái</th>
+        <th scope="col"></th>
+      </tr></thead>
+    </table>
+  </template>
+  <template id="tpl-list-complaints" data-title="Phiếu khiếu nại">
+    <table>
+      <thead><tr>
+        <th scope="col">Mã phiếu</th>
+        <th scope="col">Hội viên</th>
+        <th scope="col">Phân loại</th>
+        <th scope="col">Nội dung</th>
+        <th scope="col">Ngày tiếp nhận</th>
+        <th scope="col">Trạng thái</th>
+        <th scope="col"></th>
+      </tr></thead>
+    </table>
+  </template>
+  <template id="tpl-list-finance" data-title="Danh sách ủy nhiệm chi">
+    <table>
+      <thead><tr>
+        <th scope="col">Mã UNC</th>
+        <th scope="col">Thụ hưởng</th>
+        <th scope="col">Số tiền</th>
+        <th scope="col">Ngày lập</th>
+        <th scope="col">Trạng thái</th>
+        <th scope="col"></th>
+      </tr></thead>
+    </table>
+  </template>
+  <template id="tpl-list-users" data-title="Tài khoản nhân viên">
+    <table>
+      <thead><tr>
+        <th scope="col">Nhân viên</th>
+        <th scope="col">Tên đăng nhập</th>
+        <th scope="col">Vai trò</th>
+        <th scope="col">Trạng thái</th>
+        <th scope="col"></th>
+      </tr></thead>
+    </table>
+  </template>
+  <template id="tpl-list-audit" data-title="Bản ghi kiểm toán">
+    <table>
+      <thead><tr>
+        <th scope="col">Thời gian</th>
+        <th scope="col">Người dùng</th>
+        <th scope="col">Thao tác</th>
+        <th scope="col">Mã chứng từ</th>
+        <th scope="col">Nguồn</th>
+        <th scope="col"></th>
+      </tr></thead>
+    </table>
+  </template>
+  <template id="tpl-list-invoices" data-title="Hóa đơn bán lẻ">
+    <table>
+      <thead><tr>
+        <th scope="col">Hóa đơn</th>
+        <th scope="col">Ngày bán</th>
+        <th scope="col">Thu ngân</th>
+        <th scope="col">Thanh toán</th>
+        <th scope="col">Tổng tiền</th>
+        <th scope="col">Trạng thái</th>
+        <th scope="col"></th>
+      </tr></thead>
+    </table>
+  </template>
+  <template id="tpl-list-returns" data-title="Phiếu đổi trả">
+    <table>
+      <thead><tr>
+        <th scope="col">Mã phiếu</th>
+        <th scope="col">Hóa đơn gốc</th>
+        <th scope="col">Sản phẩm</th>
+        <th scope="col">Hình thức</th>
+        <th scope="col">Tiền hoàn</th>
+        <th scope="col">Trạng thái</th>
+        <th scope="col"></th>
+      </tr></thead>
+    </table>
+  </template>
+  <template id="tpl-list-shifts" data-title="Ca và bàn giao két">
+    <table>
+      <thead><tr>
+        <th scope="col">Mã ca</th>
+        <th scope="col">Thu ngân</th>
+        <th scope="col">Mở ca</th>
+        <th scope="col">Tiền mặt lý thuyết</th>
+        <th scope="col">Thực đếm</th>
+        <th scope="col">Chênh lệch</th>
+        <th scope="col">Trạng thái</th>
+        <th scope="col"></th>
+      </tr></thead>
+    </table>
+  </template>
+
+  <!-- Báo cáo và hộp thoại nghiệp vụ -->
+  <template id="tpl-report-filter">
+    <form id="report-filter" class="filter-bar panel">
+      <label class="field"><span>Từ ngày <span class="required">*</span></span><input type="date" name="from" value="{{from}}" required></label>
+      <label class="field"><span>Đến ngày <span class="required">*</span></span><input type="date" name="to" value="{{to}}" required></label>
+      <button type="submit" class="button primary">Áp dụng</button>
+    </form>
+  </template>
+  <template id="tpl-markdown-preview"><div id="markdown-preview"></div></template>
+  <template id="tpl-markdown-preview-button"><button type="button" class="button secondary" id="preview-price">Xem thử trên lô hàng</button></template>
+  <template id="tpl-markdown-preview-heading"><h3 class="section-label">Giá dự kiến trên quầy</h3></template>
+  <template id="tpl-promotion-budget">
+    <div style="min-width:115px">
+      <!-- slot:amount -->
+      <div class="progress"><i class="{{barClass}}" data-width="{{width}}"></i></div>
+    </div>
+  </template>
+  <template id="tpl-complaint-detail">
+    <h3 class="section-label">Nội dung</h3><p class="muted">{{content}}</p>
+    <h3 class="section-label">Phương án</h3><p class="muted">{{solution}}</p>
+    <!-- slot:followup -->
+  </template>
+  <template id="tpl-complaint-followup"><h3 class="section-label">Ghi chú xử lý</h3><p class="muted">{{note}}</p></template>
+  <template id="tpl-payable-list"><div id="payable-list"></div></template>
+  <template id="tpl-payable-checkbox"><input type="checkbox" data-pay-id="{{id}}" aria-label="Chọn {{id}}"></template>
+  <template id="tpl-permission-list"><div class="permission-list"><!-- slot:items --></div></template>
+  <template id="tpl-permission-checkbox">
+    <label class="check-field"><input type="checkbox" name="permission" value="{{key}}" checked="{{checked}}" disabled="{{disabled}}">{{label}}</label>
+  </template>
+  <template id="tpl-audit-detail">
+    <h3 class="section-label">Trước thay đổi</h3><pre class="json-box">{{before}}</pre>
+    <h3 class="section-label">Sau thay đổi</h3><pre class="json-box">{{after}}</pre>
+  </template>
+</body>
+</html>
