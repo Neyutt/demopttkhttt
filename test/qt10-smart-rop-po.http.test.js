@@ -242,11 +242,7 @@ test('Phân quyền QT-10: chỉ NV mua hàng lập và gửi đề xuất, ch�
 // Lỗi thật trên giao diện: ask() viết onResult?.(await saved(...)); khi không truyền onResult, toán tử ?. bỏ qua cả đối số
 // nên không gửi yêu cầu lưu. Hộp thoại xét duyệt PO, gửi duyệt đề xuất, nhập kho, lập UNC đều không lưu được.
 // Kiểm thử này nạp đúng hàm ask() trong public/app.js (không cần trình duyệt) để chặn lỗi tái diễn.
-// ask() là helper dùng chung cho mọi màn hình nên chưa sửa trong nhánh này (chờ người quyết định). Đánh dấu TODO:
-// khi lỗi còn, kiểm thử báo "# TODO" thay vì làm hỏng cả bộ; sửa xong ask() thì bỏ tùy chọn todo.
-test('Giao diện: hộp thoại ask() luôn gửi yêu cầu lưu, kể cả khi không có onResult (xét duyệt PO không bị bỏ qua)', {
-  todo: 'Lỗi ở helper dùng chung ask() (public/app.js), chờ duyệt sửa'
-}, async () => {
+test('Giao diện: hộp thoại ask() luôn gửi yêu cầu lưu, kể cả khi không có onResult (xét duyệt PO không bị bỏ qua)', async () => {
   const source = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
   const body = /function ask\([\s\S]*?\r?\n}\r?\n/.exec(source)?.[0];
   assert.ok(body, 'Không tìm thấy hàm ask() trong public/app.js');
